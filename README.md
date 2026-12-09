@@ -1,6 +1,6 @@
 # GitRisk
 
-[![CI](https://github.com/<YOUR_GITHUB_USERNAME>/coderisk-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/<YOUR_GITHUB_USERNAME>/coderisk-ai/actions/workflows/ci.yml)
+[![CI](https://github.com/onlynishadd/coderisk-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/onlynishadd/coderisk-ai/actions/workflows/ci.yml)
 
 Time-ordered defect-risk ranking with SHAP explanations and pull-request triage for Python repositories, evaluated against strong size and churn baselines. File-level models tie those baselines; the PR scorer is partially validated.
 
