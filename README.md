@@ -11,13 +11,13 @@ Time-ordered defect-risk ranking with SHAP explanations and pull-request triage 
 - **Mines repository history cleanly:** Extracts commit churn, author concentration, co-change coupling, and complexity metrics (`lizard`) in a single-pass `git log` / blob-SHA SQLite cache pipeline without ever touching post-cutoff commits (replacing the previous PyDriller pipeline, kept behind `--legacy`).
 - **Trains per-repository models strictly in time order:** Evaluates XGBoost and linear baselines using sliding lookback/prediction windows with future-window purging so no future bug fix leaks into training.
 - **Explains file rankings without raw probability illusions:** Ranks files by within-repository risk percentile (`high` / `medium` / `low`), paired with TreeSHAP feature contributions and complexity-flagged functions to review.
-- **Triages pull requests via CLI, API, and GitHub Action:** Scores changed files and touched functions at `base...head` using the commit-level JIT scorer; the reusable GitHub Action is designed to post an idempotent PR summary comment (not yet run live on GitHub).
+- **Triages pull requests via CLI, API, and GitHub Action:** Scores changed files and touched functions at `base...head` using the commit-level JIT scorer; the reusable GitHub Action posts one pull-request comment and updates it in place on every new commit; verified in a live run on a fork of psf/requests.
 - **Locks every empirical claim to tested JSON artifacts:** Synchronizes summary tables and claim links directly from reproducible evaluation runs via `scripts/make_results.py` and `scripts/check_results.py`.
 
 ## Screenshots
 
 - **TODO (Dashboard Screenshot):** Capture the React dashboard showing the risk percentile table, level badges, SHAP reasons, and function breakdown panel.
-- **TODO (PR Comment Screenshot):** Capture a live GitHub pull request comment posted by `github-action/example-workflow.yml` showing the PR triage table and verification footer.
+![CodeRisk AI pull request comment](docs/images/pr-comment.png)
 
 ## Results
 
@@ -165,7 +165,7 @@ with:
   head-sha: ${{ github.event.pull_request.head.sha }}
 ```
 
-Ensure `fetch-depth: 0` is set so git history features are populated, keep the workflow gated to same-repository PRs (`head.repo.full_name == github.repository`), and keep `coderisk-ref` pinned rather than tracking a mutable branch.
+Ensure `fetch-depth: 0` is set so git history features are populated, keep the workflow gated to same-repository PRs (`head.repo.full_name == github.repository`), and keep `coderisk-ref` pinned rather than tracking a mutable branch. The PR band scores the change as a whole; the file table shows how risky each touched file is on its own, so a small edit to a high-risk file can be a Low PR with a High file.
 
 ## Evaluation Method
 
@@ -187,7 +187,7 @@ Two automated sanity checks run alongside evaluation:
 - **Percentile bands always flag a top 10%, and cut-offs/rules are heuristic:** Within-repo ranking always places the highest-scoring 10% of files in `High`, and both the `High` / `Medium` / `Low` thresholds and the `needs extra testing` trigger rule are heuristic rather than validated clinical thresholds.
 - **In-process background jobs:** FastAPI `BackgroundTasks` runs jobs inside the API process, so queued or active jobs are lost on restart.
 - **`POST /analyze` is unauthenticated and local only:** There is no user auth or rate limiting on repo analysis; bind and expose it locally only.
-- **GitHub Action untested until run on GitHub:** Workflow YAML and composite action execution are exercised via local CLI/unit tests and have not yet been run live on GitHub Actions.
+- **GitHub Action tested on one repository:** The GitHub Action has been exercised live on a fork of one repository (requests); it has not been tested on other repositories.
 
 ## Repo Layout
 
