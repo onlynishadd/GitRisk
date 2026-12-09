@@ -930,26 +930,30 @@ def write_pooled_report(
         }
         for repo_name in results["repos"]
     }
-    comp_rows = [
-        {
-            "name": str(item.get("name") or item["label"]),
-            "model_a": item["model_a"],
-            "model_b": item["model_b"],
-            "mean_diff": item["mean_diff"],
-            "ci_low": item["ci_low"],
-            "ci_high": item["ci_high"],
-            "excludes_zero": bool(item.get("excludes_zero", False))
-            if int(item.get("valid_cutoffs", item.get("n_cutoffs", 0))) >= MIN_TEST_CUTOFFS
-            else False,
-            "direction": (
-                item.get("direction") or direction_label(item.get("ci_low"), item.get("ci_high"))
-            )
-            if int(item.get("valid_cutoffs", item.get("n_cutoffs", 0))) >= MIN_TEST_CUTOFFS
-            else "not significant",
-            "n_cutoffs": int(item.get("n_cutoffs", 0)),
-        }
-        for item in results["overall_paired"]
-    ]
+    def _to_comp_rows(items: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": str(item.get("name") or item["label"]),
+                "model_a": item["model_a"],
+                "model_b": item["model_b"],
+                "mean_diff": item["mean_diff"],
+                "ci_low": item["ci_low"],
+                "ci_high": item["ci_high"],
+                "excludes_zero": bool(item.get("excludes_zero", False))
+                if int(item.get("valid_cutoffs", item.get("n_cutoffs", 0))) >= MIN_TEST_CUTOFFS
+                else False,
+                "direction": (
+                    item.get("direction") or direction_label(item.get("ci_low"), item.get("ci_high"))
+                )
+                if int(item.get("valid_cutoffs", item.get("n_cutoffs", 0))) >= MIN_TEST_CUTOFFS
+                else "not significant",
+                "n_cutoffs": int(item.get("n_cutoffs", 0)),
+            }
+            for item in items
+        ]
+
+    comp_rows = _to_comp_rows(results["overall_paired"])
+    comp_all_rows = _to_comp_rows(results.get("overall_paired_all", []))
     json_payload = build_standard_report_payload(
         report_name="pooled",
         git_commit=git_hash,
@@ -962,6 +966,7 @@ def write_pooled_report(
         comparisons=comp_rows,
         sanity=sanity_data or {"null_check": {}, "split_integrity": {}},
         extra={
+            "comparisons_all": comp_all_rows,
             "feature_decision": feature_decision,
             "ok_repos": ok_repos,
             "n_rows": len(df),

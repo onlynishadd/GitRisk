@@ -83,6 +83,7 @@ MODEL_ORDER: list[str] = [
     "logistic_regression",
     "xgboost",
     "xgboost_small",
+    "xgboost_small_no_age",
     "xgboost_sliding",
     "xgboost_mono",
     "xgboost_mono_no_age",
@@ -127,6 +128,8 @@ PAIRED_COMPARISONS: tuple[tuple[str, str], ...] = (
     ("xgboost_mono", "logistic_regression"),
     ("xgboost_mono", "xgboost_mono_no_age"),
     ("xgboost_mono", "random"),
+    ("xgboost_small_no_age", "nloc_only"),
+    ("xgboost_small_no_age", "random"),
 )
 
 
@@ -478,6 +481,16 @@ def score_all_models(
     xgb_small_model = fit_xgb(train_df, variant="xgboost_small", feature_names=active_features)
     scores["xgboost_small"] = xgb_small_model.predict_proba(test_df[active_features])[:, 1]
 
+    no_age_features = [f for f in active_features if f != "file_age_days"] or active_features
+    xgb_small_no_age_model = fit_xgb(
+        train_df,
+        variant="xgboost_small",
+        feature_names=no_age_features,
+    )
+    scores["xgboost_small_no_age"] = xgb_small_no_age_model.predict_proba(
+        test_df[no_age_features]
+    )[:, 1]
+
     if sliding_train_df is not None and sliding_train_df["label"].nunique() >= 2:
         xgb_sliding_model = fit_xgb(sliding_train_df, variant="xgboost", feature_names=active_features)
         scores["xgboost_sliding"] = xgb_sliding_model.predict_proba(test_df[active_features])[:, 1]
@@ -487,7 +500,6 @@ def score_all_models(
     xgb_mono_model = fit_xgb(train_df, variant="xgboost_mono", feature_names=active_features)
     scores["xgboost_mono"] = xgb_mono_model.predict_proba(test_df[active_features])[:, 1]
 
-    no_age_features = [f for f in active_features if f != "file_age_days"] or active_features
     xgb_mono_no_age_model = fit_xgb(
         train_df,
         variant="xgboost_mono",

@@ -76,21 +76,34 @@ def parse_claims_rows(claims_text: str) -> list[dict[str, str]]:
         cells = [c.strip() for c in line.strip("|").split("|")]
         if len(cells) < 5:
             continue
-        if cells[0].lower() == "claim":
+        if "claim" in [c.lower() for c in cells] and cells[0].lower() in {"id", "claim"}:
             in_table = True
             continue
         if all(set(c) <= {"-", ":"} for c in cells):
             continue
         if in_table:
-            rows.append(
-                {
-                    "claim": cells[0],
-                    "evidence": cells[1].strip("` "),
-                    "value": cells[2],
-                    "interval": cells[3],
-                    "status": cells[4].strip("` "),
-                }
-            )
+            if len(cells) >= 6:
+                rows.append(
+                    {
+                        "id": cells[0].strip("` "),
+                        "claim": cells[1],
+                        "evidence": cells[2].strip("` "),
+                        "value": cells[3],
+                        "interval": cells[4],
+                        "status": cells[5].strip("` "),
+                    }
+                )
+            else:
+                rows.append(
+                    {
+                        "id": "",
+                        "claim": cells[0],
+                        "evidence": cells[1].strip("` "),
+                        "value": cells[2],
+                        "interval": cells[3],
+                        "status": cells[4].strip("` "),
+                    }
+                )
     return rows
 
 

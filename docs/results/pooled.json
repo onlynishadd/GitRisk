@@ -4073,5 +4073,73 @@
     "scrapy"
   ],
   "n_rows": 22522,
-  "n_positives": 2065
+  "n_positives": 2065,
+  "comparisons_all": [
+    {
+      "name": "pooled xgboost vs nloc_only",
+      "model_a": "pooled_xgboost",
+      "model_b": "nloc_only",
+      "mean_diff": -0.11,
+      "ci_low": -0.173,
+      "ci_high": -0.051,
+      "excludes_zero": true,
+      "direction": "model worse",
+      "n_cutoffs": 58
+    },
+    {
+      "name": "pooled logistic vs nloc_only",
+      "model_a": "pooled_logistic",
+      "model_b": "nloc_only",
+      "mean_diff": -0.038,
+      "ci_low": -0.069,
+      "ci_high": -0.011,
+      "excludes_zero": true,
+      "direction": "model worse",
+      "n_cutoffs": 58
+    },
+    {
+      "name": "pooled xgboost vs per-repo xgboost",
+      "model_a": "pooled_xgboost",
+      "model_b": "per_repo_xgboost",
+      "mean_diff": -0.046,
+      "ci_low": -0.12,
+      "ci_high": 0.022,
+      "excludes_zero": false,
+      "direction": "not significant",
+      "n_cutoffs": 58
+    },
+    {
+      "name": "pooled xgboost (no age) vs pooled xgboost (with age)",
+      "model_a": "pooled_xgboost_no_age",
+      "model_b": "pooled_xgboost",
+      "mean_diff": 0.043,
+      "ci_low": -0.002,
+      "ci_high": 0.091,
+      "excludes_zero": false,
+      "direction": "not significant",
+      "n_cutoffs": 58
+    },
+    {
+      "name": "per_repo_xgboost_small vs random",
+      "model_a": "per_repo_xgboost_small",
+      "model_b": "random",
+      "mean_diff": 0.298,
+      "ci_low": 0.232,
+      "ci_high": 0.363,
+      "excludes_zero": true,
+      "direction": "model better",
+      "n_cutoffs": 58
+    },
+    {
+      "name": "per_repo_xgboost_small vs nloc_only",
+      "model_a": "per_repo_xgboost_small",
+      "model_b": "nloc_only",
+      "mean_diff": -0.021,
+      "ci_low": -0.052,
+      "ci_high": 0.009,
+      "excludes_zero": false,
+      "direction": "not significant",
+      "n_cutoffs": 58
+    }
+  ]
 }

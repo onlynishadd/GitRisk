@@ -69,55 +69,65 @@
         "cutoffs": 62,
         "positives": 173,
         "positive_rate": 0.17248255234297108,
-        "elapsed_s": 1.609
+        "elapsed_s": 1.609,
+        "cold_build_seconds": 26.484
       },
       "rich": {
         "rows": 2014,
         "cutoffs": 26,
         "positives": 235,
         "positive_rate": 0.1166832174776564,
-        "elapsed_s": 0.812
+        "elapsed_s": 0.812,
+        "cold_build_seconds": 64.406
       },
       "flask": {
         "rows": 1944,
         "cutoffs": 65,
         "positives": 220,
         "positive_rate": 0.11316872427983539,
-        "elapsed_s": 1.484
+        "elapsed_s": 1.484,
+        "cold_build_seconds": 66.266
       },
       "click": {
         "rows": 789,
         "cutoffs": 48,
         "positives": 160,
         "positive_rate": 0.20278833967046894,
-        "elapsed_s": 1.203
+        "elapsed_s": 1.203,
+        "cold_build_seconds": 27.453
       },
       "jinja": {
         "rows": 2486,
         "cutoffs": 72,
         "positives": 275,
         "positive_rate": 0.11061946902654868,
-        "elapsed_s": 1.625
+        "elapsed_s": 1.625,
+        "cold_build_seconds": 69.0
       },
       "httpx": {
         "rows": 674,
         "cutoffs": 29,
         "positives": 92,
         "positive_rate": 0.13649851632047477,
-        "elapsed_s": 1.063
+        "elapsed_s": 1.063,
+        "cold_build_seconds": 37.468
       },
       "scrapy": {
         "rows": 13612,
         "cutoffs": 69,
         "positives": 910,
         "positive_rate": 0.06685277696150456,
-        "elapsed_s": 2.469
+        "elapsed_s": 2.469,
+        "cold_build_seconds": 255.734
       }
     },
     "max_elapsed_s": 2.469,
     "mean_elapsed_s": 1.466,
     "total_elapsed_s": 10.265,
-    "total_rows": 22522
+    "total_rows": 22522,
+    "mean_cold_build_seconds": 78.116,
+    "max_cold_build_seconds": 255.734,
+    "total_cold_build_seconds": 546.811
   },
   "comparisons": [],
   "sanity": {
