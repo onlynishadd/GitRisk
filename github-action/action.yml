@@ -20,6 +20,10 @@ inputs:
     description: "Model artifact identifier stored under data/models/."
     required: false
     default: "repo"
+  coderisk-ref:
+    description: "CodeRisk AI ref used as part of the pip cache key."
+    required: false
+    default: "v0.1.0"
 
 outputs:
   comment-file:
@@ -38,9 +42,9 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.cache/pip
-        key: coderisk-pip-${{ runner.os }}-${{ inputs.python-version }}-${{ hashFiles(format('{0}/../requirements.txt', github.action_path)) }}
+        key: coderisk-pip-${{ runner.os }}-${{ inputs.coderisk-ref }}
         restore-keys: |
-          coderisk-pip-${{ runner.os }}-${{ inputs.python-version }}-
+          coderisk-pip-${{ runner.os }}-
 
     - name: Cache trained CodeRisk models
       uses: actions/cache@v4
