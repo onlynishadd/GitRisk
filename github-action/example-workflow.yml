@@ -35,7 +35,7 @@ jobs:
       - name: Check out CodeRisk AI
         uses: actions/checkout@v4
         with:
-          repository: <YOUR_GITHUB_USERNAME>/coderisk-ai
+          repository: onlynishadd/GitRisk
           ref: ${{ inputs.coderisk-ref || 'v0.1.0' }}
           path: .coderisk
 
