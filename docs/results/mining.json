@@ -1,0 +1,127 @@
+{
+  "report_name": "mining",
+  "generated_at": "2026-12-09T11:00:13Z",
+  "git_commit": "unknown",
+  "feature_schema_version": 5,
+  "label_config_hash": "e91849e8",
+  "repos": [
+    {
+      "name": "requests",
+      "cutoffs": 62,
+      "test_cutoffs": 62,
+      "valid_cutoffs": 62,
+      "positives": 173,
+      "status": "ok"
+    },
+    {
+      "name": "rich",
+      "cutoffs": 26,
+      "test_cutoffs": 26,
+      "valid_cutoffs": 26,
+      "positives": 235,
+      "status": "ok"
+    },
+    {
+      "name": "flask",
+      "cutoffs": 65,
+      "test_cutoffs": 65,
+      "valid_cutoffs": 65,
+      "positives": 220,
+      "status": "ok"
+    },
+    {
+      "name": "click",
+      "cutoffs": 48,
+      "test_cutoffs": 48,
+      "valid_cutoffs": 48,
+      "positives": 160,
+      "status": "ok"
+    },
+    {
+      "name": "jinja",
+      "cutoffs": 72,
+      "test_cutoffs": 72,
+      "valid_cutoffs": 72,
+      "positives": 275,
+      "status": "ok"
+    },
+    {
+      "name": "httpx",
+      "cutoffs": 29,
+      "test_cutoffs": 29,
+      "valid_cutoffs": 29,
+      "positives": 92,
+      "status": "ok"
+    },
+    {
+      "name": "scrapy",
+      "cutoffs": 69,
+      "test_cutoffs": 69,
+      "valid_cutoffs": 69,
+      "positives": 910,
+      "status": "ok"
+    }
+  ],
+  "metrics": {
+    "per_repo": {
+      "requests": {
+        "rows": 1003,
+        "cutoffs": 62,
+        "positives": 173,
+        "positive_rate": 0.17248255234297108,
+        "elapsed_s": 1.609
+      },
+      "rich": {
+        "rows": 2014,
+        "cutoffs": 26,
+        "positives": 235,
+        "positive_rate": 0.1166832174776564,
+        "elapsed_s": 0.812
+      },
+      "flask": {
+        "rows": 1944,
+        "cutoffs": 65,
+        "positives": 220,
+        "positive_rate": 0.11316872427983539,
+        "elapsed_s": 1.484
+      },
+      "click": {
+        "rows": 789,
+        "cutoffs": 48,
+        "positives": 160,
+        "positive_rate": 0.20278833967046894,
+        "elapsed_s": 1.203
+      },
+      "jinja": {
+        "rows": 2486,
+        "cutoffs": 72,
+        "positives": 275,
+        "positive_rate": 0.11061946902654868,
+        "elapsed_s": 1.625
+      },
+      "httpx": {
+        "rows": 674,
+        "cutoffs": 29,
+        "positives": 92,
+        "positive_rate": 0.13649851632047477,
+        "elapsed_s": 1.063
+      },
+      "scrapy": {
+        "rows": 13612,
+        "cutoffs": 69,
+        "positives": 910,
+        "positive_rate": 0.06685277696150456,
+        "elapsed_s": 2.469
+      }
+    },
+    "max_elapsed_s": 2.469,
+    "mean_elapsed_s": 1.466,
+    "total_elapsed_s": 10.265,
+    "total_rows": 22522
+  },
+  "comparisons": [],
+  "sanity": {
+    "null_check": {},
+    "split_integrity": {}
+  }
+}

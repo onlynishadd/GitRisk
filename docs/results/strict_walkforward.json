@@ -1,0 +1,286 @@
+{
+  "report_name": "strict_walkforward",
+  "generated_at": "2026-12-09T11:10:35Z",
+  "git_commit": "unknown",
+  "feature_schema_version": 5,
+  "label_config_hash": "e91849e8",
+  "repos": [
+    {
+      "name": "click",
+      "cutoffs": 40,
+      "test_cutoffs": 40,
+      "valid_cutoffs": 15,
+      "positives": 41,
+      "status": "ok"
+    },
+    {
+      "name": "flask",
+      "cutoffs": 57,
+      "test_cutoffs": 57,
+      "valid_cutoffs": 21,
+      "positives": 66,
+      "status": "ok"
+    },
+    {
+      "name": "httpx",
+      "cutoffs": 21,
+      "test_cutoffs": 21,
+      "valid_cutoffs": 1,
+      "positives": 1,
+      "status": "insufficient"
+    },
+    {
+      "name": "jinja",
+      "cutoffs": 64,
+      "test_cutoffs": 64,
+      "valid_cutoffs": 26,
+      "positives": 74,
+      "status": "ok"
+    },
+    {
+      "name": "requests",
+      "cutoffs": 54,
+      "test_cutoffs": 54,
+      "valid_cutoffs": 17,
+      "positives": 34,
+      "status": "ok"
+    },
+    {
+      "name": "rich",
+      "cutoffs": 18,
+      "test_cutoffs": 18,
+      "valid_cutoffs": 5,
+      "positives": 6,
+      "status": "insufficient"
+    },
+    {
+      "name": "scrapy",
+      "cutoffs": 61,
+      "test_cutoffs": 61,
+      "valid_cutoffs": 28,
+      "positives": 111,
+      "status": "ok"
+    }
+  ],
+  "metrics": {
+    "A_strict_to_strict": {
+      "macro": {
+        "xgboost_small": {
+          "model": "xgboost_small",
+          "macro_roc_auc": 0.674051082732363,
+          "macro_roc_auc_ci_low": 0.6242278910039458,
+          "macro_roc_auc_ci_high": 0.7257167684973203,
+          "macro_pr_auc": 0.13001586251717423,
+          "macro_pr_auc_ci_low": 0.09505374973222343,
+          "macro_pr_auc_ci_high": 0.17914103409651386,
+          "macro_P@5": 0.21669769446240034,
+          "macro_P@5_ci_low": 0.17740971773324718,
+          "macro_P@5_ci_high": 0.25581511527688,
+          "macro_lift@10%": 2.5477866140351133,
+          "macro_lift@10%_ci_low": 1.9106220062017478,
+          "macro_lift@10%_ci_high": 3.232034832162413
+        },
+        "logistic_regression": {
+          "model": "logistic_regression",
+          "macro_roc_auc": 0.6749939831495941,
+          "macro_roc_auc_ci_low": 0.6282330153041307,
+          "macro_roc_auc_ci_high": 0.7253521577551376,
+          "macro_pr_auc": 0.11897294995647345,
+          "macro_pr_auc_ci_low": 0.09142734479036786,
+          "macro_pr_auc_ci_high": 0.16397408904900906,
+          "macro_P@5": 0.1854729584141349,
+          "macro_P@5_ci_low": 0.1515208468002586,
+          "macro_P@5_ci_high": 0.22331815341521224,
+          "macro_lift@10%": 2.3938627962881056,
+          "macro_lift@10%_ci_low": 1.8183781475061909,
+          "macro_lift@10%_ci_high": 3.0166746295605504
+        },
+        "nloc_only": {
+          "model": "nloc_only",
+          "macro_roc_auc": 0.7280602222426604,
+          "macro_roc_auc_ci_low": 0.7022740389502158,
+          "macro_roc_auc_ci_high": 0.7566855361733961,
+          "macro_pr_auc": 0.0939254189928483,
+          "macro_pr_auc_ci_low": 0.07159379443882827,
+          "macro_pr_auc_ci_high": 0.1246150298872272,
+          "macro_P@5": 0.22182245205774623,
+          "macro_P@5_ci_low": 0.18456508295625945,
+          "macro_P@5_ci_high": 0.2611961861667744,
+          "macro_lift@10%": 3.3375172310232495,
+          "macro_lift@10%_ci_low": 2.6800730799579164,
+          "macro_lift@10%_ci_high": 4.074849060447873
+        },
+        "churn_only": {
+          "model": "churn_only",
+          "macro_roc_auc": 0.6911160714939726,
+          "macro_roc_auc_ci_low": 0.6509643022174592,
+          "macro_roc_auc_ci_high": 0.7301386891962265,
+          "macro_pr_auc": 0.08706787692818582,
+          "macro_pr_auc_ci_low": 0.06479128835163242,
+          "macro_pr_auc_ci_high": 0.12800476469437733,
+          "macro_P@5": 0.21203318250377073,
+          "macro_P@5_ci_low": 0.17085936220642103,
+          "macro_P@5_ci_high": 0.2563768368886016,
+          "macro_lift@10%": 2.53274766294282,
+          "macro_lift@10%_ci_low": 1.8810719156994782,
+          "macro_lift@10%_ci_high": 3.251824473966374
+        },
+        "random": {
+          "model": "random",
+          "macro_roc_auc": 0.4758203863203791,
+          "macro_roc_auc_ci_low": 0.4423503088551053,
+          "macro_roc_auc_ci_high": 0.5107567759046994,
+          "macro_pr_auc": 0.037411973633389245,
+          "macro_pr_auc_ci_low": 0.030373148880926924,
+          "macro_pr_auc_ci_high": 0.056245569445352896,
+          "macro_P@5": 0.07883344106873519,
+          "macro_P@5_ci_low": 0.05467349709114415,
+          "macro_P@5_ci_high": 0.10427669683257917,
+          "macro_lift@10%": 0.7760085838975395,
+          "macro_lift@10%_ci_low": 0.4182612350495753,
+          "macro_lift@10%_ci_high": 1.261183882170084
+        }
+      }
+    },
+    "B_broad_to_strict": {
+      "macro": {
+        "xgboost_small": {
+          "model": "xgboost_small",
+          "macro_roc_auc": 0.7340615342998842,
+          "macro_roc_auc_ci_low": 0.6988616337010726,
+          "macro_roc_auc_ci_high": 0.7690518571514429,
+          "macro_pr_auc": 0.13766461623081303,
+          "macro_pr_auc_ci_low": 0.10420001578816859,
+          "macro_pr_auc_ci_high": 0.18433148806815064,
+          "macro_P@5": 0.23642318465847878,
+          "macro_P@5_ci_low": 0.1997079185520362,
+          "macro_P@5_ci_high": 0.27451669898728726,
+          "macro_lift@10%": 2.839243725827198,
+          "macro_lift@10%_ci_low": 2.195897203703151,
+          "macro_lift@10%_ci_high": 3.5548552101403343
+        },
+        "logistic_regression": {
+          "model": "logistic_regression",
+          "macro_roc_auc": 0.7124421692917366,
+          "macro_roc_auc_ci_low": 0.6770353254651962,
+          "macro_roc_auc_ci_high": 0.7466031038798737,
+          "macro_pr_auc": 0.12990135295553598,
+          "macro_pr_auc_ci_low": 0.09834118960261164,
+          "macro_pr_auc_ci_high": 0.18312529318385126,
+          "macro_P@5": 0.20118853695324285,
+          "macro_P@5_ci_low": 0.1612763089851325,
+          "macro_P@5_ci_high": 0.24353936651583716,
+          "macro_lift@10%": 2.5364163409724787,
+          "macro_lift@10%_ci_low": 2.023701969061675,
+          "macro_lift@10%_ci_high": 3.0892082077442504
+        },
+        "nloc_only": {
+          "model": "nloc_only",
+          "macro_roc_auc": 0.7280602222426604,
+          "macro_roc_auc_ci_low": 0.7022740389502158,
+          "macro_roc_auc_ci_high": 0.7566855361733961,
+          "macro_pr_auc": 0.0939254189928483,
+          "macro_pr_auc_ci_low": 0.07159379443882827,
+          "macro_pr_auc_ci_high": 0.1246150298872272,
+          "macro_P@5": 0.22182245205774623,
+          "macro_P@5_ci_low": 0.18456508295625945,
+          "macro_P@5_ci_high": 0.2611961861667744,
+          "macro_lift@10%": 3.3375172310232495,
+          "macro_lift@10%_ci_low": 2.6800730799579164,
+          "macro_lift@10%_ci_high": 4.074849060447873
+        },
+        "churn_only": {
+          "model": "churn_only",
+          "macro_roc_auc": 0.6911160714939726,
+          "macro_roc_auc_ci_low": 0.6509643022174592,
+          "macro_roc_auc_ci_high": 0.7301386891962265,
+          "macro_pr_auc": 0.08706787692818582,
+          "macro_pr_auc_ci_low": 0.06479128835163242,
+          "macro_pr_auc_ci_high": 0.12800476469437733,
+          "macro_P@5": 0.21203318250377073,
+          "macro_P@5_ci_low": 0.17085936220642103,
+          "macro_P@5_ci_high": 0.2563768368886016,
+          "macro_lift@10%": 2.53274766294282,
+          "macro_lift@10%_ci_low": 1.8810719156994782,
+          "macro_lift@10%_ci_high": 3.251824473966374
+        },
+        "random": {
+          "model": "random",
+          "macro_roc_auc": 0.4758203863203791,
+          "macro_roc_auc_ci_low": 0.4423503088551053,
+          "macro_roc_auc_ci_high": 0.5107567759046994,
+          "macro_pr_auc": 0.037411973633389245,
+          "macro_pr_auc_ci_low": 0.030373148880926924,
+          "macro_pr_auc_ci_high": 0.056245569445352896,
+          "macro_P@5": 0.07883344106873519,
+          "macro_P@5_ci_low": 0.05467349709114415,
+          "macro_P@5_ci_high": 0.10427669683257917,
+          "macro_lift@10%": 0.7760085838975395,
+          "macro_lift@10%_ci_low": 0.4182612350495753,
+          "macro_lift@10%_ci_high": 1.261183882170084
+        }
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "name": "A_strict_to_strict: xgboost_small vs nloc_only",
+      "condition": "A_strict_to_strict",
+      "model_a": "xgboost_small",
+      "model_b": "nloc_only",
+      "mean_diff": -0.08850554769084161,
+      "ci_low": -0.12896515522605415,
+      "ci_high": -0.049771614330327785,
+      "excludes_zero": 1,
+      "direction": "model worse",
+      "n_cutoffs": 107
+    },
+    {
+      "name": "A_strict_to_strict: logistic_regression vs nloc_only",
+      "condition": "A_strict_to_strict",
+      "model_a": "logistic_regression",
+      "model_b": "nloc_only",
+      "mean_diff": -0.14146463708428428,
+      "ci_low": -0.19109781479922466,
+      "ci_high": -0.09866794837328695,
+      "excludes_zero": 1,
+      "direction": "model worse",
+      "n_cutoffs": 107
+    },
+    {
+      "name": "B_broad_to_strict: xgboost_small vs nloc_only",
+      "condition": "B_broad_to_strict",
+      "model_a": "xgboost_small",
+      "model_b": "nloc_only",
+      "mean_diff": -0.025917227984944727,
+      "ci_low": -0.050250607158497135,
+      "ci_high": -0.0015499597599561658,
+      "excludes_zero": 1,
+      "direction": "model worse",
+      "n_cutoffs": 107
+    },
+    {
+      "name": "B_broad_to_strict: logistic_regression vs nloc_only",
+      "condition": "B_broad_to_strict",
+      "model_a": "logistic_regression",
+      "model_b": "nloc_only",
+      "mean_diff": -0.075979948238087,
+      "ci_low": -0.1118659150735701,
+      "ci_high": -0.04315643442426406,
+      "excludes_zero": 1,
+      "direction": "model worse",
+      "n_cutoffs": 107
+    }
+  ],
+  "sanity": {
+    "null_check": {},
+    "split_integrity": {}
+  },
+  "ok_repos": [
+    "click",
+    "flask",
+    "jinja",
+    "requests",
+    "scrapy"
+  ]
+}

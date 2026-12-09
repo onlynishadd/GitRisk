@@ -1,0 +1,310 @@
+{
+  "report_name": "strict",
+  "generated_at": "2026-12-09T11:04:30Z",
+  "git_commit": "unknown",
+  "feature_schema_version": 5,
+  "label_config_hash": "e91849e8",
+  "repos": [
+    {
+      "name": "click",
+      "cutoffs": 48,
+      "test_cutoffs": 19,
+      "valid_cutoffs": 4,
+      "positives": 18,
+      "status": "insufficient"
+    },
+    {
+      "name": "flask",
+      "cutoffs": 65,
+      "test_cutoffs": 26,
+      "valid_cutoffs": 2,
+      "positives": 2,
+      "status": "insufficient"
+    },
+    {
+      "name": "httpx",
+      "cutoffs": 29,
+      "test_cutoffs": 11,
+      "valid_cutoffs": 0,
+      "positives": 0,
+      "status": "insufficient"
+    },
+    {
+      "name": "jinja",
+      "cutoffs": 72,
+      "test_cutoffs": 28,
+      "valid_cutoffs": 5,
+      "positives": 7,
+      "status": "insufficient"
+    },
+    {
+      "name": "requests",
+      "cutoffs": 62,
+      "test_cutoffs": 24,
+      "valid_cutoffs": 3,
+      "positives": 3,
+      "status": "insufficient"
+    },
+    {
+      "name": "rich",
+      "cutoffs": 26,
+      "test_cutoffs": 10,
+      "valid_cutoffs": 2,
+      "positives": 3,
+      "status": "insufficient"
+    },
+    {
+      "name": "scrapy",
+      "cutoffs": 69,
+      "test_cutoffs": 27,
+      "valid_cutoffs": 7,
+      "positives": 9,
+      "status": "insufficient"
+    }
+  ],
+  "metrics": {
+    "A_strict_to_strict": {
+      "macro": {
+        "xgboost_small": {
+          "model": "xgboost_small",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "logistic_regression": {
+          "model": "logistic_regression",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "nloc_only": {
+          "model": "nloc_only",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "churn_only": {
+          "model": "churn_only",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "churn_density": {
+          "model": "churn_density",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "random": {
+          "model": "random",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        }
+      }
+    },
+    "B_broad_to_strict": {
+      "macro": {
+        "xgboost_small": {
+          "model": "xgboost_small",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "logistic_regression": {
+          "model": "logistic_regression",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "nloc_only": {
+          "model": "nloc_only",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "churn_only": {
+          "model": "churn_only",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "churn_density": {
+          "model": "churn_density",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        },
+        "random": {
+          "model": "random",
+          "macro_roc_auc": null,
+          "macro_roc_auc_ci_low": null,
+          "macro_roc_auc_ci_high": null,
+          "macro_pr_auc": null,
+          "macro_pr_auc_ci_low": null,
+          "macro_pr_auc_ci_high": null,
+          "macro_P@5": null,
+          "macro_P@5_ci_low": null,
+          "macro_P@5_ci_high": null,
+          "macro_lift@10%": null,
+          "macro_lift@10%_ci_low": null,
+          "macro_lift@10%_ci_high": null
+        }
+      }
+    }
+  },
+  "comparisons": [
+    {
+      "name": "A_strict_to_strict: xgboost_small vs nloc_only",
+      "condition": "A_strict_to_strict",
+      "model_a": "xgboost_small",
+      "model_b": "nloc_only",
+      "mean_diff": null,
+      "ci_low": null,
+      "ci_high": null,
+      "excludes_zero": 0,
+      "direction": "not significant",
+      "n_cutoffs": 0
+    },
+    {
+      "name": "A_strict_to_strict: logistic_regression vs nloc_only",
+      "condition": "A_strict_to_strict",
+      "model_a": "logistic_regression",
+      "model_b": "nloc_only",
+      "mean_diff": null,
+      "ci_low": null,
+      "ci_high": null,
+      "excludes_zero": 0,
+      "direction": "not significant",
+      "n_cutoffs": 0
+    },
+    {
+      "name": "B_broad_to_strict: xgboost_small vs nloc_only",
+      "condition": "B_broad_to_strict",
+      "model_a": "xgboost_small",
+      "model_b": "nloc_only",
+      "mean_diff": null,
+      "ci_low": null,
+      "ci_high": null,
+      "excludes_zero": 0,
+      "direction": "not significant",
+      "n_cutoffs": 0
+    },
+    {
+      "name": "B_broad_to_strict: logistic_regression vs nloc_only",
+      "condition": "B_broad_to_strict",
+      "model_a": "logistic_regression",
+      "model_b": "nloc_only",
+      "mean_diff": null,
+      "ci_low": null,
+      "ci_high": null,
+      "excludes_zero": 0,
+      "direction": "not significant",
+      "n_cutoffs": 0
+    }
+  ],
+  "sanity": {
+    "null_check": {},
+    "split_integrity": {}
+  },
+  "ok_repos": []
+}

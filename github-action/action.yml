@@ -1,0 +1,85 @@
+name: "CodeRisk AI PR Risk Check"
+description: "Score defect risk for changed Python files in a pull request and render a review comment."
+
+inputs:
+  base-sha:
+    description: "Base commit SHA of the pull request."
+    required: true
+  head-sha:
+    description: "Head commit SHA of the pull request."
+    required: true
+  python-version:
+    description: "Python version to install dependencies and run CodeRisk AI."
+    required: false
+    default: "3.11"
+  repo-path:
+    description: "Path to the checked-out target repository."
+    required: false
+    default: "."
+  model-name:
+    description: "Model artifact identifier stored under data/models/."
+    required: false
+    default: "repo"
+
+outputs:
+  comment-file:
+    description: "Path to the generated Markdown PR comment."
+    value: ${{ steps.score-pr.outputs.comment-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Cache pip dependencies
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: coderisk-pip-${{ runner.os }}-${{ inputs.python-version }}-${{ hashFiles(format('{0}/../requirements.txt', github.action_path)) }}
+        restore-keys: |
+          coderisk-pip-${{ runner.os }}-${{ inputs.python-version }}-
+
+    - name: Cache trained CodeRisk models
+      uses: actions/cache@v4
+      with:
+        path: |
+          ${{ github.action_path }}/../data/models
+          ${{ github.action_path }}/../data/reports
+        key: coderisk-models-${{ github.repository }}-${{ inputs.model-name }}-${{ inputs.base-sha }}
+        restore-keys: |
+          coderisk-models-${{ github.repository }}-${{ inputs.model-name }}-
+
+    - name: Install CodeRisk AI dependencies
+      shell: bash
+      env:
+        CODERISK_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python -m pip install --upgrade pip
+        pip install -r "$CODERISK_ACTION_PATH/../requirements.txt"
+
+    - name: Score pull request risk
+      id: score-pr
+      shell: bash
+      env:
+        CODERISK_ACTION_PATH: ${{ github.action_path }}
+        BASE_SHA: ${{ inputs.base-sha }}
+        HEAD_SHA: ${{ inputs.head-sha }}
+        REPO_DIR: ${{ inputs.repo-path }}
+        MODEL_NAME: ${{ inputs.model-name }}
+      run: |
+        CODERISK_ROOT="$(cd "$CODERISK_ACTION_PATH/.." && pwd)"
+        PYTHONPATH="$CODERISK_ROOT" python -m backend.pipeline.pr_risk \
+          --repo "$REPO_DIR" \
+          --base "$BASE_SHA" \
+          --head "$HEAD_SHA" \
+          --model "$MODEL_NAME" \
+          --models-dir "$CODERISK_ROOT/data/models" \
+          --reports-dir "$CODERISK_ROOT/data/reports" \
+          --cache-dir "$CODERISK_ROOT/data/features/cache" \
+          --format markdown \
+          --train-if-missing > pr-comment.md
+        cat pr-comment.md >> "$GITHUB_STEP_SUMMARY"
+        echo "comment-file=pr-comment.md" >> "$GITHUB_OUTPUT"
