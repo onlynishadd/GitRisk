@@ -1,4 +1,4 @@
-# CodeRisk AI
+# GitRisk
 
 [![CI](https://github.com/<YOUR_GITHUB_USERNAME>/coderisk-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/<YOUR_GITHUB_USERNAME>/coderisk-ai/actions/workflows/ci.yml)
 
