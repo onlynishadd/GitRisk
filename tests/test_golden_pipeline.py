@@ -49,8 +49,15 @@ def _git(repo_path: Path, *args: str, env: dict[str, str] | None = None) -> str:
 
 
 def _commit_at(repo_path: Path, message: str, iso_date: str) -> str:
-    env = {"GIT_AUTHOR_DATE": iso_date, "GIT_COMMITTER_DATE": iso_date}
-    return _git(repo_path, "commit", "-m", message, "--no-gpg-sign", env=env)
+    env = {
+        "GIT_AUTHOR_NAME": "Golden Tester",
+        "GIT_AUTHOR_EMAIL": "golden@example.com",
+        "GIT_COMMITTER_NAME": "Golden Tester",
+        "GIT_COMMITTER_EMAIL": "golden@example.com",
+        "GIT_AUTHOR_DATE": iso_date,
+        "GIT_COMMITTER_DATE": iso_date,
+    }
+    return _git(repo_path, "-c", "commit.gpgsign=false", "commit", "-m", message, env=env)
 
 
 def _risky_source(step: int) -> str:

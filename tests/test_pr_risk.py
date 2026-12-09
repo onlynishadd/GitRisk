@@ -60,47 +60,29 @@ def _git(repo_path: Path, *args: str) -> str:
 
 def _commit_at(repo_path: Path, message: str, when: datetime) -> str:
     """Commit staged files at an explicit UTC timestamp and return the commit SHA."""
+    import os
+
     stamp = when.astimezone(timezone.utc).isoformat()
-    env_res = subprocess.run(
-        ["git", "commit", "-m", message],
-        cwd=repo_path,
-        env={
+    full_env = os.environ.copy()
+    full_env.update(
+        {
             "GIT_AUTHOR_NAME": "Alice",
             "GIT_AUTHOR_EMAIL": "alice@example.com",
             "GIT_COMMITTER_NAME": "Alice",
             "GIT_COMMITTER_EMAIL": "alice@example.com",
             "GIT_AUTHOR_DATE": stamp,
             "GIT_COMMITTER_DATE": stamp,
-            "PATH": "",
-        },
+        }
+    )
+    subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "commit", "-m", message],
+        cwd=repo_path,
+        env=full_env,
         capture_output=True,
         text=True,
         shell=False,
+        check=True,
     )
-    if env_res.returncode != 0:
-        # Preserve host PATH when minimal env cannot find git.
-        import os
-
-        full_env = os.environ.copy()
-        full_env.update(
-            {
-                "GIT_AUTHOR_NAME": "Alice",
-                "GIT_AUTHOR_EMAIL": "alice@example.com",
-                "GIT_COMMITTER_NAME": "Alice",
-                "GIT_COMMITTER_EMAIL": "alice@example.com",
-                "GIT_AUTHOR_DATE": stamp,
-                "GIT_COMMITTER_DATE": stamp,
-            }
-        )
-        subprocess.run(
-            ["git", "commit", "-m", message],
-            cwd=repo_path,
-            env=full_env,
-            capture_output=True,
-            text=True,
-            shell=False,
-            check=True,
-        )
     return _git(repo_path, "rev-parse", "HEAD")
 
 

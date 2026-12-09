@@ -27,7 +27,7 @@ def _git_commit_at(
     env["GIT_COMMITTER_NAME"] = author_name
     env["GIT_COMMITTER_EMAIL"] = author_email
     result = subprocess.run(
-        ["git", *args],
+        ["git", "-c", "commit.gpgsign=false", *args],
         cwd=repo,
         env=env,
         capture_output=True,
