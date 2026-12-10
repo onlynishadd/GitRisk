@@ -1,4 +1,4 @@
-name: CI
+name: GitRisk CI
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
 
 jobs:
   test-and-verify:
+    name: Backend Tests & Verification
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +29,7 @@ jobs:
         run: python scripts/check_results.py
 
   frontend:
+    name: Frontend Typecheck, Lint & Build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -55,16 +57,17 @@ jobs:
         run: npm run build
 
   docker:
+    name: Docker Build & Healthcheck
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 
       - name: Build backend image
-        run: docker build -t coderisk-api .
+        run: docker build -t gitrisk-api .
 
       - name: Start container
-        run: docker run -d --name api -p 8000:8000 -e CODERISK_API_KEY=ci-test coderisk-api
+        run: docker run -d --name gitrisk-api -p 8000:8000 -e GITRISK_API_KEY=ci-test gitrisk-api
 
       - name: Wait for /health
         run: |
@@ -81,8 +84,8 @@ jobs:
 
       - name: Print container logs on failure
         if: failure()
-        run: docker logs api
+        run: docker logs gitrisk-api
 
       - name: Remove container
         if: always()
-        run: docker rm -f api
+        run: docker rm -f gitrisk-api

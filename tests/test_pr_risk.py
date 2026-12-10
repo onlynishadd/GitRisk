@@ -444,7 +444,7 @@ def test_score_changed_files_pure_and_render_comment(tmp_path: Path) -> None:
     )
     md = render_comment(pr_result)
     assert md.splitlines()[0] == COMMENT_MARKER
-    assert "High Risk" in md
+    assert "## GitRisk — High Risk" in md
     assert "Scores are relative to this repository's history. This is advice, not a verdict." in md
     assert f"Status: {SCORER_STATUS}" in md
     assert "Backtest outcome: a later bug fix touching the same files within 90 days. Level cut-offs are heuristic." in md
@@ -520,7 +520,7 @@ def test_score_pull_request_end_to_end_and_base_isolation(tmp_path: Path) -> Non
 def pr_api_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """Provide an isolated FastAPI TestClient wired to temp models/repos dirs."""
     configure_database("sqlite:///:memory:")
-    monkeypatch.setenv("CODERISK_API_KEY", "super-secret-key")
+    monkeypatch.setenv("GITRISK_API_KEY", "super-secret-key")
     monkeypatch.setattr(services, "MODELS_DIR", tmp_path / "models")
     monkeypatch.setattr(services, "REPOS_DIR", tmp_path / "repos")
     monkeypatch.setattr(services, "REPORTS_DIR", tmp_path / "reports")
@@ -1006,3 +1006,28 @@ def test_score_pr_with_jit_needs_extra_testing_rules() -> None:
     assert lvl_d == "Low"
     assert need_d is False
     assert "no test files changed in this PR" not in trig_d
+
+
+def test_pr_risk_legacy_api_key_fallback_warns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """CODERISK_API_KEY still authenticates /pr-risk with a deprecation warning when GITRISK_API_KEY is unset."""
+    configure_database("sqlite:///:memory:")
+    monkeypatch.delenv("GITRISK_API_KEY", raising=False)
+    monkeypatch.setenv("CODERISK_API_KEY", "legacy-secret")
+    monkeypatch.setattr(services, "MODELS_DIR", tmp_path / "models")
+    with TestClient(app) as client:
+        with caplog.at_level("WARNING"):
+            resp = client.post(
+                "/pr-risk",
+                json={
+                    "repo_url": "https://github.com/acme/widget",
+                    "base_sha": "a" * 40,
+                    "head_sha": "b" * 40,
+                },
+                headers={"X-API-Key": "legacy-secret"},
+            )
+    assert resp.status_code == 409
+    assert "CODERISK_API_KEY is deprecated" in caplog.text

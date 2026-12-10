@@ -1,4 +1,4 @@
-# CodeRisk AI — Generated Evaluation Results
+# GitRisk — Generated Evaluation Results
 
 > Generated strictly from `docs/results/*.json` (`feature_schema_version=5`, `label_config_hash=e91849e8`).
 

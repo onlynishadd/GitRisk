@@ -1,34 +1,67 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { analyzeRepo, getRisk, listRepos } from "./api/client";
-import type { FileRisk, RepoSummary, RiskResponse } from "./api/types";
-import { FileDetail } from "./components/FileDetail";
+import type { JobStatus, RepoSummary, RiskResponse } from "./api/types";
 import { JobProgress } from "./components/JobProgress";
 import { RepoForm } from "./components/RepoForm";
 import { RiskTable } from "./components/RiskTable";
 import { useJobPolling } from "./hooks/useJobPolling";
+import { APP_NAME, EVALUATION_GUIDE_URL } from "./lib/constants";
 
 type AppPhase = "idle" | "analyzing" | "results" | "error";
 type ResultsSource = "job" | "saved" | null;
 
+function formatTrainedDate(iso: string | null): string | null {
+  if (!iso) {
+    return null;
+  }
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return null;
+  }
+  return parsed.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+}
+
 export function App() {
+  const [urlInput, setUrlInput] = useState("");
   const [phase, setPhase] = useState<AppPhase>("idle");
   const [resultsSource, setResultsSource] = useState<ResultsSource>(null);
   const [repos, setRepos] = useState<RepoSummary[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState<number | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
+  const [jobSessionKey, setJobSessionKey] = useState(0);
   const [riskData, setRiskData] = useState<RiskResponse | null>(null);
-  const [selectedFile, setSelectedFile] = useState<FileRisk | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [loadingResults, setLoadingResults] = useState(false);
+  const [lastSubmittedUrl, setLastSubmittedUrl] = useState<string | null>(null);
+
+  const pendingRiskRef = useRef<RiskResponse | null>(null);
+  const revealReadyRef = useRef<boolean>(false);
 
   const { job, error: pollError } = useJobPolling(activeJobId);
+
+  const commitJobResultsIfReady = useCallback((): void => {
+    const fetched = pendingRiskRef.current;
+    if (!fetched || !revealReadyRef.current) {
+      return;
+    }
+    setRiskData(fetched);
+    setSelectedRepoId(fetched.repo_id);
+    setResultsSource("job");
+    setPhase("results");
+    setActiveJobId(null);
+    pendingRiskRef.current = null;
+    revealReadyRef.current = false;
+  }, []);
 
   const refreshRepos = useCallback(async (): Promise<void> => {
     try {
       const items = await listRepos();
       setRepos(items);
     } catch {
-      // Initial empty repo list is fine when the API is starting up.
+      // Ignore transient startup list failures; user can still submit a URL.
     }
   }, []);
 
@@ -41,7 +74,7 @@ export function App() {
         }
       })
       .catch(() => {
-        // Initial empty repo list is fine when the API is starting up.
+        // Ignore transient startup list failures.
       });
     return () => {
       cancelled = true;
@@ -55,65 +88,80 @@ export function App() {
 
     let cancelled = false;
     void (async () => {
-      setLoadingResults(true);
       try {
-        const [risk] = await Promise.all([getRisk(job.repo_id, 100), refreshRepos()]);
+        const [risk] = await Promise.all([getRisk(job.repo_id, 500), refreshRepos()]);
         if (cancelled) return;
-        setRiskData(risk);
-        setSelectedRepoId(risk.repo_id);
-        setSelectedFile(risk.files[0] ?? null);
-        setResultsSource("job");
-        setPhase("results");
-        setActiveJobId(null);
+        pendingRiskRef.current = risk;
+        commitJobResultsIfReady();
       } catch (err) {
         if (cancelled) return;
         setErrorMessage(
           err instanceof Error ? err.message : "Failed to load risk results.",
         );
         setPhase("error");
-      } finally {
-        if (!cancelled) {
-          setLoadingResults(false);
-        }
       }
     })();
+
     return () => {
       cancelled = true;
     };
-  }, [activeJobId, job, refreshRepos]);
+  }, [activeJobId, commitJobResultsIfReady, job, refreshRepos]);
 
-  const effectivePhase: AppPhase =
-    activeJobId !== null && (pollError !== null || job?.status === "failed")
-      ? "error"
-      : phase;
-  const effectiveError: string | null =
-    activeJobId !== null && (pollError !== null || job?.status === "failed")
-      ? (pollError ?? job?.error ?? "Analysis failed.")
-      : errorMessage;
+  const handleRevealReady = useCallback(
+    (_completedJob: JobStatus): void => {
+      revealReadyRef.current = true;
+      commitJobResultsIfReady();
+    },
+    [commitJobResultsIfReady],
+  );
 
-  const handleClearJobState = (): void => {
+  const hasJobFailure =
+    activeJobId !== null && (pollError !== null || job?.status === "failed");
+  const effectivePhase: AppPhase = hasJobFailure ? "error" : phase;
+  const effectiveError: string | null = hasJobFailure
+    ? (pollError ?? job?.error ?? "Analysis failed.")
+    : errorMessage;
+
+  const isRunning = effectivePhase === "analyzing";
+
+  const clearOldErrors = (clearSavedResults: boolean): void => {
     setActiveJobId(null);
+    pendingRiskRef.current = null;
+    revealReadyRef.current = false;
     setErrorMessage(null);
-    if (resultsSource === "job") {
+    if (clearSavedResults || resultsSource === "job") {
       setRiskData(null);
-      setSelectedFile(null);
       setSelectedRepoId(null);
       setResultsSource(null);
       setPhase("idle");
-      return;
-    }
-    if (resultsSource !== "saved") {
+    } else if (resultsSource === "saved") {
+      setPhase("results");
+    } else {
       setPhase("idle");
     }
   };
 
-  const handleAnalyze = async (repoUrl: string): Promise<void> => {
+  const handleUrlChange = (value: string): void => {
+    setUrlInput(value);
+    if (effectivePhase === "error" || activeJobId !== null || resultsSource === "job") {
+      clearOldErrors(false);
+    }
+  };
+
+  const handleValidationFail = (): void => {
+    clearOldErrors(false);
+  };
+
+  const startAnalysis = async (repoUrl: string): Promise<void> => {
+    setLastSubmittedUrl(repoUrl);
     setErrorMessage(null);
     setRiskData(null);
-    setSelectedFile(null);
+    pendingRiskRef.current = null;
+    revealReadyRef.current = false;
     setSelectedRepoId(null);
     setResultsSource(null);
     setActiveJobId(null);
+    setJobSessionKey((prev) => prev + 1);
     setPhase("analyzing");
 
     try {
@@ -127,17 +175,23 @@ export function App() {
     }
   };
 
+  const handleRetry = (): void => {
+    const candidate = urlInput.trim() || lastSubmittedUrl;
+    if (candidate) {
+      void startAnalysis(candidate);
+    }
+  };
+
   const handleSelectRepo = async (repoId: number): Promise<void> => {
     setActiveJobId(null);
+    pendingRiskRef.current = null;
+    revealReadyRef.current = false;
     setErrorMessage(null);
-    setResultsSource(null);
     setSelectedRepoId(repoId);
-    setLoadingResults(true);
 
     try {
-      const risk = await getRisk(repoId, 100);
+      const risk = await getRisk(repoId, 500);
       setRiskData(risk);
-      setSelectedFile(risk.files[0] ?? null);
       setResultsSource("saved");
       setPhase("results");
     } catch (err) {
@@ -145,90 +199,96 @@ export function App() {
         err instanceof Error ? err.message : "Failed to load repository risks.",
       );
       setPhase("error");
-    } finally {
-      setLoadingResults(false);
     }
   };
 
-  const isRunning = effectivePhase === "analyzing";
+  const showProgressArea =
+    effectivePhase === "analyzing" || (effectivePhase === "error" && activeJobId !== null);
+  const showNonJobError =
+    effectivePhase === "error" && activeJobId === null && effectiveError !== null;
+  const showResults = effectivePhase === "results" && riskData !== null;
+
+  const formattedDate = riskData ? formatTrainedDate(riskData.trained_at) : null;
+  const footerParts = [
+    riskData?.model_name ? `Model ${riskData.model_name}` : null,
+    formattedDate ? `trained ${formattedDate}` : null,
+    "Scores rank files within this repository; they are not probabilities.",
+  ].filter((part): part is string => part !== null);
 
   return (
     <div className="page-shell">
-      <header className="app-header">
-        <div className="header-inner">
-          <h1 className="app-title">CodeRisk AI</h1>
-          <p className="app-subtitle">
-            Relative within-repository defect risk ranking and SHAP file explanations
-          </p>
-        </div>
+      <a href="#main-content" className="skip-link">
+        Skip to content
+      </a>
+
+      <header className="site-header">
+        <span className="wordmark">{APP_NAME}</span>
+        <a
+          href={EVALUATION_GUIDE_URL}
+          className="header-link"
+          target="_blank"
+          rel="noreferrer"
+        >
+          How reliable is this?
+        </a>
       </header>
 
-      <main className="main-content">
+      <main id="main-content" className="main-content">
+        <section className="intro-section" aria-label="Introduction">
+          <h1 className="intro-heading">
+            Rank a Python repository&apos;s files by relative defect risk.
+          </h1>
+          <p className="intro-copy">
+            Paste a GitHub URL. We read its commit history, train a model on
+            that repository alone, and list the files most worth a second look.
+          </p>
+        </section>
+
         <RepoForm
+          urlInput={urlInput}
           isRunning={isRunning}
           repos={repos}
           selectedRepoId={selectedRepoId}
-          onAnalyze={handleAnalyze}
-          onSelectRepo={handleSelectRepo}
-          onClearJobState={handleClearJobState}
+          onUrlChange={handleUrlChange}
+          onAnalyze={(url) => void startAnalysis(url)}
+          onSelectRepo={(id) => void handleSelectRepo(id)}
+          onValidationFail={handleValidationFail}
         />
 
-        {loadingResults && (
-          <section className="card status-card" aria-live="polite">
-            <p className="muted-note">Loading ranked repository files...</p>
-          </section>
+        {showProgressArea && (
+          <JobProgress
+            key={jobSessionKey}
+            job={job}
+            error={effectiveError}
+            onRevealReady={handleRevealReady}
+            onRetry={handleRetry}
+          />
         )}
 
-        {(effectivePhase === "analyzing" ||
-          (effectivePhase === "error" && activeJobId !== null)) &&
-          !loadingResults && (
-            <JobProgress job={job} error={effectiveError} />
-          )}
-
-        {effectivePhase === "error" && activeJobId === null && effectiveError && (
-          <section className="card error-card" role="alert">
-            <h2 className="section-title">Request failed</h2>
-            <p className="error-text">{effectiveError}</p>
-          </section>
-        )}
-
-        {effectivePhase === "idle" && !loadingResults && (
-          <section className="card idle-card">
-            <p className="muted-note">
-              Enter a GitHub repository URL above to clone its history, train a
-              per-repository risk model, and rank files by relative risk percentile.
-            </p>
-          </section>
-        )}
-
-        {effectivePhase === "results" && riskData && !loadingResults && (
-          <div className="results-section">
-            <div className="results-meta">
-              <div>
-                <h2 className="repo-heading">
-                  {riskData.owner}/{riskData.name}
-                </h2>
-                <p className="repo-submeta">
-                  {riskData.files.length} ranked files ·{" "}
-                  {riskData.trained_at
-                    ? `Model trained ${new Date(riskData.trained_at).toLocaleString()}`
-                    : "Completed"}
-                </p>
-              </div>
-              <p className="band-legend">
-                Bands by rank percentile: top 10% High · next 20% Medium · rest Low
+        {showNonJobError && effectiveError && (
+          <section className="progress-section is-failed" role="alert">
+            <div className="failure-panel">
+              <p className="failure-message">{effectiveError}</p>
+              <p className="failure-hint">
+                Check the URL is a public GitHub repository and try again.
               </p>
+              {lastSubmittedUrl && (
+                <button type="button" className="retry-btn" onClick={handleRetry}>
+                  Try again
+                </button>
+              )}
             </div>
+          </section>
+        )}
 
-            <div className="results-grid">
-              <RiskTable
-                files={riskData.files}
-                selectedFilePath={selectedFile?.file_path ?? null}
-                onSelectFile={setSelectedFile}
-              />
-              <FileDetail file={selectedFile} />
-            </div>
-          </div>
+        {showResults && riskData && (
+          <>
+            <hr className="section-rule" />
+            <RiskTable key={riskData.job_id} files={riskData.files} />
+            <footer className="results-footer">
+              <p className="footer-note">{footerParts.join(". ")}</p>
+            </footer>
+          </>
         )}
       </main>
     </div>

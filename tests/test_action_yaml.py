@@ -104,11 +104,11 @@ def test_action_yml_hashfiles_has_no_parent_traversal_or_action_path() -> None:
             assert ".." not in expr
             assert "github.action_path" not in expr
 
-    # Verify pip cache step uses the runner.os + inputs.coderisk-ref key and declared inputs exist.
+    # Verify pip cache step uses the runner.os + inputs.gitrisk-ref key and declared inputs exist.
     pip_blocks = [block for name, block in steps if "Cache pip" in name]
     assert len(pip_blocks) == 1
-    assert "coderisk-pip-${{ runner.os }}-${{ inputs.coderisk-ref }}" in pip_blocks[0]
-    assert "coderisk-pip-${{ runner.os }}-" in pip_blocks[0]
+    assert "gitrisk-pip-${{ runner.os }}-${{ inputs.gitrisk-ref }}" in pip_blocks[0]
+    assert "gitrisk-pip-${{ runner.os }}-" in pip_blocks[0]
 
     declared_inputs = _parse_declared_inputs(lines)
     referenced_inputs = {m.group(1) for expr in EXPR_RE.findall(text) for m in INPUT_REF_RE.finditer(expr)}

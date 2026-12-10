@@ -1,4 +1,4 @@
-# CodeRisk AI — Evaluation Protocol & Pre-Registered Readings
+# GitRisk — Evaluation Protocol & Pre-Registered Readings
 
 > Written **before** running the corresponding evaluation experiments. Results must be reported verbatim according to these decision rules without post-hoc changes to features, model architecture, hyperparameters, or label definitions.
 

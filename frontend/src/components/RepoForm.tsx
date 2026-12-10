@@ -1,33 +1,38 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, Suspense, lazy, useMemo, useState } from "react";
 import type { RepoSummary } from "../api/types";
+import { INITIAL_SAVED_REPOS, REPO_URL_PATTERN } from "../lib/constants";
 
-const GITHUB_REPO_URL_RE = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+$/;
+const AllReposList = lazy(() => import("./AllReposList"));
 
 interface RepoFormProps {
+  urlInput: string;
   isRunning: boolean;
   repos: RepoSummary[];
   selectedRepoId: number | null;
+  onUrlChange: (value: string) => void;
   onAnalyze: (repoUrl: string) => void;
   onSelectRepo: (repoId: number) => void;
-  onClearJobState: () => void;
+  onValidationFail: () => void;
 }
 
 export function RepoForm({
+  urlInput,
   isRunning,
   repos,
   selectedRepoId,
+  onUrlChange,
   onAnalyze,
   onSelectRepo,
-  onClearJobState,
+  onValidationFail,
 }: RepoFormProps) {
-  const [urlInput, setUrlInput] = useState("https://github.com/psf/requests");
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [showAllRepos, setShowAllRepos] = useState(false);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
     const trimmed = urlInput.trim();
-    if (!GITHUB_REPO_URL_RE.test(trimmed)) {
-      onClearJobState();
+    if (!REPO_URL_PATTERN.test(trimmed)) {
+      onValidationFail();
       setValidationError(
         "Enter a valid GitHub repository URL like https://github.com/owner/repo",
       );
@@ -37,12 +42,25 @@ export function RepoForm({
     onAnalyze(trimmed);
   };
 
-  const finishedRepos = repos.filter((repo) => repo.latest_job_id !== null);
+  const finishedRepos = useMemo(() => {
+    return repos
+      .filter((repo) => repo.latest_job_id !== null)
+      .sort((a, b) => {
+        const timeDiff = Date.parse(b.created_at) - Date.parse(a.created_at);
+        if (Number.isFinite(timeDiff) && timeDiff !== 0) {
+          return timeDiff;
+        }
+        return b.id - a.id;
+      });
+  }, [repos]);
+
+  const initialRepos = finishedRepos.slice(0, INITIAL_SAVED_REPOS);
+  const hasMoreRepos = finishedRepos.length > INITIAL_SAVED_REPOS;
 
   return (
-    <section className="card form-card" aria-label="Repository selection">
+    <section className="form-section" aria-label="Analyze a repository">
       <form onSubmit={handleSubmit} className="repo-form" noValidate>
-        <div className="field-group url-field-group">
+        <div className="field-block">
           <label htmlFor="repo-url-input" className="field-label">
             GitHub repository URL
           </label>
@@ -52,8 +70,7 @@ export function RepoForm({
               type="url"
               value={urlInput}
               onChange={(e) => {
-                setUrlInput(e.target.value);
-                onClearJobState();
+                onUrlChange(e.target.value);
                 if (validationError) {
                   setValidationError(null);
                 }
@@ -64,8 +81,8 @@ export function RepoForm({
               disabled={isRunning}
               className="text-input"
             />
-            <button type="submit" disabled={isRunning} className="primary-btn">
-              {isRunning ? "Analyzing..." : "Analyze"}
+            <button type="submit" disabled={isRunning} className="analyze-btn">
+              Analyze
             </button>
           </div>
           {validationError && (
@@ -74,37 +91,60 @@ export function RepoForm({
             </p>
           )}
         </div>
-
-        <div className="field-group saved-field-group">
-          <label htmlFor="saved-repo-select" className="field-label">
-            Previously analyzed repositories
-          </label>
-          <select
-            id="saved-repo-select"
-            className="select-input"
-            value={selectedRepoId !== null ? String(selectedRepoId) : ""}
-            disabled={isRunning || finishedRepos.length === 0}
-            onChange={(e) => {
-              const id = Number(e.target.value);
-              if (!Number.isNaN(id) && id > 0) {
-                setValidationError(null);
-                onSelectRepo(id);
-              }
-            }}
-          >
-            <option value="">
-              {finishedRepos.length === 0
-                ? "No completed analyses yet"
-                : "Select a saved repository..."}
-            </option>
-            {finishedRepos.map((repo) => (
-              <option key={repo.id} value={String(repo.id)}>
-                {repo.owner}/{repo.name}
-              </option>
-            ))}
-          </select>
-        </div>
       </form>
+
+      {finishedRepos.length > 0 && (
+        <div className="saved-repos" aria-label="Previously analyzed repositories">
+          <span className="saved-repos-label">Previously analyzed</span>
+          <div className="saved-repos-list">
+            {showAllRepos ? (
+              <Suspense fallback={null}>
+                <AllReposList
+                  repos={finishedRepos}
+                  selectedRepoId={selectedRepoId}
+                  disabled={isRunning}
+                  onSelectRepo={(id) => {
+                    setValidationError(null);
+                    onSelectRepo(id);
+                  }}
+                  onCollapse={() => setShowAllRepos(false)}
+                />
+              </Suspense>
+            ) : (
+              <>
+                {initialRepos.map((repo) => {
+                  const isActive = repo.id === selectedRepoId;
+                  return (
+                    <button
+                      key={repo.id}
+                      type="button"
+                      disabled={isRunning}
+                      aria-pressed={isActive}
+                      className={`repo-link-btn${isActive ? " is-active" : ""}`}
+                      onClick={() => {
+                        setValidationError(null);
+                        onSelectRepo(repo.id);
+                      }}
+                    >
+                      {repo.owner}/{repo.name}
+                    </button>
+                  );
+                })}
+                {hasMoreRepos && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    className="repo-toggle-btn"
+                    onClick={() => setShowAllRepos(true)}
+                  >
+                    Show all
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

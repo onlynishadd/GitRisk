@@ -1,6 +1,8 @@
 services:
-  api:
+  gitrisk-api:
     build: .
+    image: gitrisk-api
+    container_name: gitrisk-api
     ports:
       - "8000:8000"
     volumes:

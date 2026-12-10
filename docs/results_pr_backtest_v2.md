@@ -1,4 +1,4 @@
-# CodeRisk AI Phase 10C Amendment A1 — Strengthened PR Backtest (v2)
+# GitRisk Phase 10C Amendment A1 — Strengthened PR Backtest (v2)
 
 - **Outcome measured:** a later bug-fix commit touches one of the same files within 90 days.
 - **OK repos (`>= 150` scored commits and `>= 30` positives):** requests, rich, flask, click, jinja, httpx, scrapy

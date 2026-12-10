@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import logging
 import os
 from pathlib import Path
 from typing import Iterator
@@ -10,7 +11,11 @@ from sqlalchemy import DateTime, Engine, Float, ForeignKey, Integer, String, Tex
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-DEFAULT_DATABASE_URL = "sqlite:///data/coderisk.db"
+logger = logging.getLogger(__name__)
+
+DEFAULT_DATABASE_URL = "sqlite:///data/gitrisk.db"
+DEFAULT_DATABASE_PATH = Path("data/gitrisk.db")
+LEGACY_DATABASE_PATH = Path("data/coderisk.db")
 
 
 class Base(DeclarativeBase):
@@ -83,7 +88,18 @@ class FileRisk(Base):
 
 def get_database_url() -> str:
     """Return configured DATABASE_URL from environment or the default SQLite path."""
-    return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+    configured = os.environ.get("DATABASE_URL")
+    if configured:
+        return configured
+    if not DEFAULT_DATABASE_PATH.exists() and LEGACY_DATABASE_PATH.exists():
+        logger.info(
+            "Found existing %s without %s; continuing to use %s.",
+            LEGACY_DATABASE_PATH,
+            DEFAULT_DATABASE_PATH,
+            LEGACY_DATABASE_PATH,
+        )
+        return f"sqlite:///{LEGACY_DATABASE_PATH.as_posix()}"
+    return DEFAULT_DATABASE_URL
 
 
 def _ensure_sqlite_dir(database_url: str) -> None:

@@ -78,6 +78,7 @@ LOOKBACK: int = 180
 WINDOW: int = 90
 STEP: int = 90
 
+# Keep historical "<!-- coderisk-ai -->" marker so existing PRs update in place instead of posting duplicates.
 COMMENT_MARKER: str = "<!-- coderisk-ai -->"
 HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -1015,7 +1016,7 @@ def render_comment(result: PRResult) -> str:
     """Render PRResult as a markdown PR comment with marker, percentiles only, and disclaimers."""
     lines: list[str] = [
         COMMENT_MARKER,
-        f"## CodeRisk AI — {result.risk_level} Risk",
+        f"## GitRisk — {result.risk_level} Risk",
         "",
     ]
 

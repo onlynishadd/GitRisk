@@ -1,12 +1,12 @@
-name: CodeRisk AI PR Review
+name: GitRisk PR Review
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_call:
     inputs:
-      coderisk-ref:
-        description: "Pinned CodeRisk AI tag or 40-char commit SHA (never a mutable branch)."
+      gitrisk-ref:
+        description: "Pinned GitRisk tag or 40-char commit SHA (never a mutable branch)."
         required: false
         type: string
         default: "v0.1.0"
@@ -32,16 +32,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check out CodeRisk AI
+      - name: Check out GitRisk
         uses: actions/checkout@v4
         with:
           repository: onlynishadd/GitRisk
-          ref: ${{ inputs.coderisk-ref || 'v0.1.0' }}
-          path: .coderisk
+          ref: ${{ inputs.gitrisk-ref || 'v0.1.0' }}
+          path: .gitrisk
 
       - name: Analyze PR risk
-        id: coderisk
-        uses: ./.coderisk/github-action
+        id: gitrisk
+        uses: ./.gitrisk/github-action
         with:
           base-sha: ${{ github.event.pull_request.base.sha }}
           head-sha: ${{ github.event.pull_request.head.sha }}
@@ -52,10 +52,11 @@ jobs:
       - name: Post or update PR comment
         uses: actions/github-script@v7
         env:
-          COMMENT_PATH: ${{ steps.coderisk.outputs.comment-file }}
+          COMMENT_PATH: ${{ steps.gitrisk.outputs.comment-file }}
         with:
           script: |
             const fs = require("fs");
+            // Keep historical "<!-- coderisk-ai -->" marker so existing PRs update in place without duplicates.
             const marker = "<!-- coderisk-ai -->";
             const body = fs.readFileSync(process.env.COMMENT_PATH, "utf8");
             const { owner, repo } = context.repo;

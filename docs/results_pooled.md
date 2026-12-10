@@ -1,4 +1,4 @@
-# CodeRisk AI Pooled Leave-One-Repo-Out Evaluation
+# GitRisk Pooled Leave-One-Repo-Out Evaluation
 
 - **Dataset:** `data\features\pooled_dataset.csv`
 - **Repos (7):** click, flask, httpx, jinja, requests, rich, scrapy

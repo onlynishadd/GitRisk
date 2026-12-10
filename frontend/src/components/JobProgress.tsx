@@ -1,81 +1,245 @@
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { JobStage, JobStatus } from "../api/types";
-
-interface StageDef {
-  key: Exclude<JobStage, "queued" | "done">;
-  label: string;
-}
-
-const PIPELINE_STAGES: StageDef[] = [
-  { key: "cloning", label: "Cloning repository" },
-  { key: "checking_history", label: "Checking history" },
-  { key: "building_dataset", label: "Building dataset" },
-  { key: "training", label: "Training model" },
-  { key: "ranking", label: "Ranking files" },
-];
-
-const STAGE_ORDER: Record<JobStage, number> = {
-  queued: -1,
-  cloning: 0,
-  checking_history: 1,
-  building_dataset: 2,
-  training: 3,
-  ranking: 4,
-  done: 5,
-};
+import {
+  PIPELINE_STAGES,
+  type PipelineStage,
+  STAGE_LABELS,
+  STAGE_SHORT_LABELS,
+  STAGE_WEIGHTS,
+  computeProgressState,
+  formatProgressTiming,
+  isPipelineStage,
+  loadStageEstimates,
+  recordStageDurations,
+} from "../lib/progress";
 
 interface JobProgressProps {
   job: JobStatus | null;
   error: string | null;
+  onRevealReady: (job: JobStatus) => void;
+  onRetry: () => void;
 }
 
-export function JobProgress({ job, error }: JobProgressProps) {
+function getPrefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return false;
+  }
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+interface ProgressDisplayState {
+  overall: number;
+  currentStageFraction: number;
+  activeIndex: number;
+  remainingSeconds: number;
+  totalExpectedSeconds: number;
+  totalElapsedSec: number;
+}
+
+export function JobProgress({
+  job,
+  error,
+  onRevealReady,
+  onRetry,
+}: JobProgressProps) {
+  const estimates = useMemo(() => loadStageEstimates(), []);
+  const totalExpectedDefault = useMemo(
+    () =>
+      PIPELINE_STAGES.reduce(
+        (sum, key) => sum + Math.max(0.5, estimates[key]),
+        0,
+      ),
+    [estimates],
+  );
+
+  const [display, setDisplay] = useState<ProgressDisplayState>(() => ({
+    overall: 0,
+    currentStageFraction: 0,
+    activeIndex: -1,
+    remainingSeconds: totalExpectedDefault,
+    totalExpectedSeconds: totalExpectedDefault,
+    totalElapsedSec: 0,
+  }));
+
+  const startedAtRef = useRef<number | null>(null);
+  const stageEnteredAtRef = useRef<number | null>(null);
+  const lastStageRef = useRef<JobStage>("queued");
+  const maxOverallRef = useRef<number>(0);
+  const measuredDurationsRef = useRef<Partial<Record<PipelineStage, number>>>({});
+  const recordedJobIdRef = useRef<string | null>(null);
+  const revealedJobIdRef = useRef<string | null>(null);
+
   const activeStage: JobStage = job?.stage ?? "queued";
-  const currentIdx = STAGE_ORDER[activeStage];
   const isFailed = job?.status === "failed" || error !== null;
+  const isDone = job?.status === "done";
   const displayError = job?.error ?? error;
+  const reducedMotion = getPrefersReducedMotion();
+
+  useEffect(() => {
+    const now = Date.now();
+    if (startedAtRef.current === null) {
+      startedAtRef.current = now;
+    }
+    if (stageEnteredAtRef.current === null) {
+      stageEnteredAtRef.current = now;
+    }
+
+    const prevStage = lastStageRef.current;
+    if (activeStage !== prevStage) {
+      if (isPipelineStage(prevStage)) {
+        measuredDurationsRef.current[prevStage] =
+          (now - stageEnteredAtRef.current) / 1000;
+      }
+      stageEnteredAtRef.current = now;
+      lastStageRef.current = activeStage;
+    }
+
+    const updateProgressSnapshot = (): void => {
+      const currentNow = Date.now();
+      const stageStart = stageEnteredAtRef.current ?? currentNow;
+      const runStart = startedAtRef.current ?? currentNow;
+      const elapsedInStageSec = Math.max(0, (currentNow - stageStart) / 1000);
+      const totalElapsedSec = Math.max(0, (currentNow - runStart) / 1000);
+      const nextCalc = computeProgressState(
+        activeStage,
+        elapsedInStageSec,
+        estimates,
+        maxOverallRef.current,
+        isDone,
+      );
+      if (nextCalc.overall > maxOverallRef.current) {
+        maxOverallRef.current = nextCalc.overall;
+      }
+      setDisplay({
+        ...nextCalc,
+        totalElapsedSec,
+      });
+    };
+
+    updateProgressSnapshot();
+
+    if (isDone && job) {
+      if (isPipelineStage(lastStageRef.current)) {
+        measuredDurationsRef.current[lastStageRef.current] =
+          (now - stageEnteredAtRef.current) / 1000;
+      }
+      if (recordedJobIdRef.current !== job.job_id) {
+        recordedJobIdRef.current = job.job_id;
+        recordStageDurations(measuredDurationsRef.current);
+      }
+      if (revealedJobIdRef.current !== job.job_id) {
+        const delayMs = reducedMotion ? 0 : 300;
+        const timeoutId = window.setTimeout(() => {
+          revealedJobIdRef.current = job.job_id;
+          onRevealReady(job);
+        }, delayMs);
+        return () => window.clearTimeout(timeoutId);
+      }
+      return;
+    }
+
+    if (isFailed) {
+      return;
+    }
+
+    const tickMs = reducedMotion ? 1000 : 200;
+    const intervalId = window.setInterval(updateProgressSnapshot, tickMs);
+    return () => window.clearInterval(intervalId);
+  }, [activeStage, estimates, isDone, isFailed, job, onRevealReady, reducedMotion]);
+
+  const stageLabel = isFailed
+    ? "Analysis failed"
+    : isDone
+      ? "Analysis complete"
+      : isPipelineStage(activeStage)
+        ? STAGE_LABELS[activeStage]
+        : "Queued for analysis";
+
+  const timingText = isFailed
+    ? ""
+    : formatProgressTiming(
+        display.totalElapsedSec,
+        display.remainingSeconds,
+        display.totalExpectedSeconds,
+      );
+
+  const activeSegIdx =
+    display.activeIndex >= 0
+      ? Math.min(display.activeIndex, PIPELINE_STAGES.length - 1)
+      : 0;
 
   return (
-    <section className="card progress-card" aria-label="Analysis progress">
-      <div className="progress-header">
-        <h2 className="section-title">
-          {isFailed ? "Analysis failed" : "Analyzing repository"}
-        </h2>
-        <span className={`stage-pill${isFailed ? " stage-pill-failed" : ""}`}>
-          {job ? `${job.status} · ${job.stage}` : "starting"}
+    <section
+      className={`progress-section${isFailed ? " is-failed" : ""}`}
+      aria-label="Analysis progress"
+    >
+      <div className="progress-meta">
+        <span className="progress-stage-label" aria-live="polite">
+          {stageLabel}
         </span>
+        {timingText && <span className="progress-timing">{timingText}</span>}
       </div>
 
-      <ol className="stage-list">
-        {PIPELINE_STAGES.map((step, index) => {
-          let stateClass = "pending";
-          let statusSymbol = String(index + 1);
+      <div
+        className="progress-bar-wrap"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(display.overall)}
+        aria-valuetext={stageLabel}
+      >
+        <div className="progress-segments">
+          {PIPELINE_STAGES.map((stage, idx) => {
+            let scaleX = 0;
+            let stateClass = "seg-pending";
 
-          if (job?.status === "done" || currentIdx > index) {
-            stateClass = "done";
-            statusSymbol = "✓";
-          } else if (currentIdx === index) {
-            stateClass = isFailed ? "failed" : "active";
-            statusSymbol = isFailed ? "!" : "●";
-          }
+            if (isDone || display.activeIndex > idx) {
+              scaleX = 1;
+              stateClass = "seg-done";
+            } else if (
+              display.activeIndex === idx ||
+              (isFailed && idx === activeSegIdx)
+            ) {
+              scaleX = isFailed
+                ? Math.max(0.08, display.currentStageFraction)
+                : display.currentStageFraction;
+              stateClass = isFailed ? "seg-failed" : "seg-active";
+            }
 
-          return (
-            <li
-              key={step.key}
-              className={`stage-item stage-${stateClass}`}
-              aria-current={currentIdx === index && !isFailed ? "step" : undefined}
-            >
-              <span className="stage-badge" aria-hidden="true">
-                {statusSymbol}
-              </span>
-              <span className="stage-name">{step.label}</span>
-            </li>
-          );
-        })}
-      </ol>
+            return (
+              <div
+                key={stage}
+                className="progress-segment"
+                style={{ flex: `${STAGE_WEIGHTS[stage]} 1 0%` }}
+              >
+                <div className="progress-track">
+                  <div
+                    className={`progress-fill ${stateClass}${isDone ? " is-completing" : ""}`}
+                    style={{ transform: `scaleX(${scaleX})` }}
+                  />
+                </div>
+                <span
+                  className={`segment-short-label${
+                    display.activeIndex === idx || isDone ? " is-current" : ""
+                  }`}
+                >
+                  {STAGE_SHORT_LABELS[stage]}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
 
       {isFailed && displayError && (
-        <div className="error-banner" role="alert">
-          <strong>Error:</strong> {displayError}
+        <div className="failure-panel" role="alert">
+          <p className="failure-message">{displayError}</p>
+          <p className="failure-hint">
+            Check the URL is a public GitHub repository and try again.
+          </p>
+          <button type="button" className="retry-btn" onClick={onRetry}>
+            Try again
+          </button>
         </div>
       )}
     </section>

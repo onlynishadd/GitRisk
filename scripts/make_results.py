@@ -136,7 +136,7 @@ def build_docs_results_md(results_dir: Path = Path("docs/results")) -> str:
     cfg_hash = sample.get("label_config_hash")
 
     lines: list[str] = [
-        "# CodeRisk AI — Generated Evaluation Results",
+        "# GitRisk — Generated Evaluation Results",
         "",
         f"> Generated strictly from `docs/results/*.json` (`feature_schema_version={schema_ver}`, `label_config_hash={cfg_hash}`).",
         "",

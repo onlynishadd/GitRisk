@@ -801,7 +801,7 @@ def write_pooled_report(
     ok_repos = list(results.get("ok_repos", []))
     excluded_repos = [r for r in results["repos"] if r not in set(ok_repos)]
     lines = [
-        "# CodeRisk AI Pooled Leave-One-Repo-Out Evaluation",
+        "# GitRisk Pooled Leave-One-Repo-Out Evaluation",
         "",
         f"- **Dataset:** `{dataset_csv}`",
         f"- **Repos ({len(results['repos'])}):** {', '.join(results['repos'])}",
@@ -1554,7 +1554,7 @@ def _format_strict_repo_table(df_tbl: pd.DataFrame) -> str:
 def _write_strict_retest_report(report_path: Path, dataset_csv: Path, res: dict[str, Any]) -> str:
     """Format and save the Phase 10B strict-label re-test report."""
     lines = [
-        "# CodeRisk AI Phase 10B — Strict Issue-Linked Label Re-Test",
+        "# GitRisk Phase 10B — Strict Issue-Linked Label Re-Test",
         "",
         f"- **Dataset:** `{dataset_csv}`",
         f"- **OK repos (`valid_cutoffs >= 8` and `strict_positives >= 30`):** {', '.join(res['ok_repos']) if res['ok_repos'] else 'none'}",
@@ -1833,7 +1833,7 @@ def _format_strict_macro_table(macro_df: pd.DataFrame) -> str:
 def _write_strict_walkforward_report(report_path: Path, dataset_csv: Path, res: dict[str, Any]) -> str:
     """Format and write the exploratory Phase 10B-2 walk-forward strict-label report."""
     lines = [
-        "# CodeRisk AI Phase 10B-2 — Exploratory Strict-Label Walk-Forward Evaluation",
+        "# GitRisk Phase 10B-2 — Exploratory Strict-Label Walk-Forward Evaluation",
         "",
         f"- **Dataset:** `{dataset_csv}`",
         f"- **Gate:** `strict_positives >= 30` and `valid_cutoffs >= 8` (per-repo walk-forward)",

@@ -1,4 +1,4 @@
-# CodeRisk AI Evaluation Report: `requests`
+# GitRisk Evaluation Report: `requests`
 
 - **Dataset:** `data\features\requests_dataset.csv`
 - **Rows:** 1003 | **Cutoffs:** 62 (2011-08-12 to 2026-08-23) | **Positives:** 173 (17.25%)

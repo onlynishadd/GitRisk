@@ -1224,7 +1224,7 @@ def write_results_report(
     wf_status = str(wf_support.get("status", "ok"))
 
     lines = [
-        f"# CodeRisk AI Evaluation Report: `{name}`",
+        f"# GitRisk Evaluation Report: `{name}`",
         "",
         f"- **Dataset:** `{dataset_csv}`",
         f"- **Rows:** {len(df)} | **Cutoffs:** {len(cutoffs)} ({cutoffs[0]} to {cutoffs[-1]}) | **Positives:** {total_pos} ({pos_rate:.2f}%)",
@@ -1315,7 +1315,7 @@ def write_results_report(
 def build_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for model training and evaluation."""
     parser = argparse.ArgumentParser(
-        description="Train and chronologically evaluate CodeRisk defect models."
+        description="Train and chronologically evaluate GitRisk defect models."
     )
     parser.add_argument("dataset_csv", type=Path, help="Path to the dataset CSV.")
     parser.add_argument("--name", required=True, help="Artifact name (saved under data/models/).")

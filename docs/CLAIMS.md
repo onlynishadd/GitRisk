@@ -1,4 +1,4 @@
-# CodeRisk AI — Claims & Evidence Register
+# GitRisk — Claims & Evidence Register
 
 > Every quantitative claim must map to a schema-checked JSON artifact under `docs/results/`. Verified by `python scripts/check_results.py`.
 > Allowed `status` values: `supported`, `not significant`, `not tested`.

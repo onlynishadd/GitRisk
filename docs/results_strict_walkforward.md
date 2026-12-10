@@ -1,4 +1,4 @@
-# CodeRisk AI Phase 10B-2 — Exploratory Strict-Label Walk-Forward Evaluation
+# GitRisk Phase 10B-2 — Exploratory Strict-Label Walk-Forward Evaluation
 
 - **Dataset:** `data\features\pooled_dataset.csv`
 - **Gate:** `strict_positives >= 30` and `valid_cutoffs >= 8` (per-repo walk-forward)

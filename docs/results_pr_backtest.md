@@ -1,4 +1,4 @@
-# CodeRisk AI Phase 10C — Retrospective PR Risk & JIT Backtest
+# GitRisk Phase 10C — Retrospective PR Risk & JIT Backtest
 
 - **OK repos (`>= 150` scored commits and `>= 30` positives):** requests, rich, flask, click, jinja, httpx, scrapy
 - **30-seed shuffled-outcome check:** mean AUC=0.508 (sd=0.067) -> PASS

@@ -17,7 +17,7 @@ Time-ordered defect-risk ranking with SHAP explanations and pull-request triage 
 ## Screenshots
 
 - **TODO (Dashboard Screenshot):** Capture the React dashboard showing the risk percentile table, level badges, SHAP reasons, and function breakdown panel.
-![CodeRisk AI pull request comment](docs/images/pr-comment.png)
+![GitRisk pull request comment](docs/images/pr-comment.png)
 
 ## Results
 
@@ -91,7 +91,7 @@ _Schema v5 (`label_config_hash=e91849e8`) — all metrics rounded to 3 decimals.
 
 ```text
   Git Repo History                     SQLite + JSON Artifacts
-  [git log + cat-file]                 [data/coderisk.db, data/models/]
+  [git log + cat-file]                 [data/gitrisk.db, data/models/]
           |                                         ^
           v                                         |
   backend/pipeline/                         backend/api/main.py (FastAPI)
@@ -146,7 +146,7 @@ python -m backend.pipeline.pr_risk \
 
 ```bash
 cp .env.example .env
-# Edit .env and set CODERISK_API_KEY for POST /pr-risk
+# Edit .env and set GITRISK_API_KEY for POST /pr-risk
 docker compose up --build
 ```
 
@@ -156,16 +156,16 @@ The API exposes port `8000` with persistent storage mounted at `./data:/app/data
 
 ## GitHub Action Usage
 
-Copy [github-action/example-workflow.yml](github-action/example-workflow.yml) into `.github/workflows/coderisk.yml` on your target repository, replacing `<YOUR_GITHUB_USERNAME>` with your GitHub username or organization and keeping `coderisk-ref` pinned to an immutable tag or 40-character commit SHA:
+Copy [github-action/example-workflow.yml](github-action/example-workflow.yml) into `.github/workflows/gitrisk.yml` on your target repository, keeping `gitrisk-ref` pinned to an immutable tag or 40-character commit SHA:
 
 ```yaml
-uses: ./.coderisk/github-action
+uses: ./.gitrisk/github-action
 with:
   base-sha: ${{ github.event.pull_request.base.sha }}
   head-sha: ${{ github.event.pull_request.head.sha }}
 ```
 
-Ensure `fetch-depth: 0` is set so git history features are populated, keep the workflow gated to same-repository PRs (`head.repo.full_name == github.repository`), and keep `coderisk-ref` pinned rather than tracking a mutable branch. The PR band scores the change as a whole; the file table shows how risky each touched file is on its own, so a small edit to a high-risk file can be a Low PR with a High file.
+Ensure `fetch-depth: 0` is set so git history features are populated, keep the workflow gated to same-repository PRs (`head.repo.full_name == github.repository`), and keep `gitrisk-ref` pinned rather than tracking a mutable branch. The PR band scores the change as a whole; the file table shows how risky each touched file is on its own, so a small edit to a high-risk file can be a Low PR with a High file.
 
 ## Evaluation Method
 
@@ -192,7 +192,7 @@ Two automated sanity checks run alongside evaluation:
 ## Repo Layout
 
 ```text
-coderisk-ai/
+GitRisk/
 ├── .github/workflows/ci.yml      # Backend pytest + results sync + frontend + docker CI checks
 ├── backend/
 │   ├── api/                      # FastAPI app, SQLAlchemy models, schemas, background runner

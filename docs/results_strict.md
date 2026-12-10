@@ -1,4 +1,4 @@
-# CodeRisk AI Phase 10B — Strict Issue-Linked Label Re-Test
+# GitRisk Phase 10B — Strict Issue-Linked Label Re-Test
 
 - **Dataset:** `data\features\pooled_dataset.csv`
 - **OK repos (`valid_cutoffs >= 8` and `strict_positives >= 30`):** none

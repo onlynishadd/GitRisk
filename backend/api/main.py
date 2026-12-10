@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 import json
+import logging
 import os
 from pathlib import Path
 import secrets
@@ -40,7 +41,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
-app = FastAPI(title="CodeRisk AI API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="GitRisk API", version="0.1.0", lifespan=lifespan)
+
+logger = logging.getLogger(__name__)
 
 app.add_middleware(
     CORSMiddleware,
@@ -197,8 +200,15 @@ def get_repo_risk(
 
 
 def _require_api_key(x_api_key: str | None = Header(default=None, alias="X-API-Key")) -> None:
-    """Validate X-API-Key against CODERISK_API_KEY in constant time."""
-    expected = os.environ.get("CODERISK_API_KEY", "")
+    """Validate X-API-Key against GITRISK_API_KEY (falling back to CODERISK_API_KEY)."""
+    expected = os.environ.get("GITRISK_API_KEY", "")
+    if not expected:
+        legacy_expected = os.environ.get("CODERISK_API_KEY", "")
+        if legacy_expected:
+            logger.warning(
+                "CODERISK_API_KEY is deprecated; please migrate to GITRISK_API_KEY."
+            )
+            expected = legacy_expected
     if not expected or not x_api_key or not secrets.compare_digest(x_api_key, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 

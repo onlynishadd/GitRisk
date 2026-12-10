@@ -593,3 +593,29 @@ def test_serialized_datetimes_end_with_z(
     risk_json = api_client.get(f"/repos/{repo_id}/risk").json()
     assert risk_json["trained_at"].endswith("Z")
 
+
+def test_default_db_path_prefers_gitrisk_and_falls_back_to_legacy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Use data/gitrisk.db by default, but keep existing data/coderisk.db if new DB does not exist."""
+    import backend.api.db as db_mod
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir(parents=True, exist_ok=True)
+
+    # Fresh install -> data/gitrisk.db.
+    assert db_mod.get_database_url() == "sqlite:///data/gitrisk.db"
+
+    # Legacy DB present without new DB -> keeps legacy DB without deleting it.
+    legacy = tmp_path / "data" / "coderisk.db"
+    legacy.write_text("legacy", encoding="utf-8")
+    assert db_mod.get_database_url() == "sqlite:///data/coderisk.db"
+    assert legacy.exists()
+
+    # Both exist -> prefers new data/gitrisk.db.
+    new_db = tmp_path / "data" / "gitrisk.db"
+    new_db.write_text("new", encoding="utf-8")
+    assert db_mod.get_database_url() == "sqlite:///data/gitrisk.db"
+

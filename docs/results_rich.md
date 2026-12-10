@@ -1,4 +1,4 @@
-# CodeRisk AI Evaluation Report: `rich`
+# GitRisk Evaluation Report: `rich`
 
 - **Dataset:** `data\features\rich_dataset.csv`
 - **Rows:** 2014 | **Cutoffs:** 26 (2020-05-08 to 2026-07-06) | **Positives:** 235 (11.67%)

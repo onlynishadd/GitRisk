@@ -1272,7 +1272,7 @@ def write_backtest_reports(
     write_standard_report_json(json_path, payload)
 
     lines = [
-        "# CodeRisk AI Phase 10C — Retrospective PR Risk & JIT Backtest",
+        "# GitRisk Phase 10C — Retrospective PR Risk & JIT Backtest",
         "",
         f"- **OK repos (`>= 150` scored commits and `>= 30` positives):** {', '.join(res['ok_repos']) if res['ok_repos'] else 'none'}",
         f"- **30-seed shuffled-outcome check:** mean AUC={sanity['mean_auc']:.3f} (sd={sanity['sd_auc']:.3f}) -> {sanity['status']}"
@@ -1965,7 +1965,7 @@ def write_backtest_v2_reports(
         return _fmt_metric_ci(float(item["rate"]), float(item["ci_low"]), float(item["ci_high"]))
 
     lines: list[str] = [
-        "# CodeRisk AI Phase 10C Amendment A1 — Strengthened PR Backtest (v2)",
+        "# GitRisk Phase 10C Amendment A1 — Strengthened PR Backtest (v2)",
         "",
         "- **Outcome measured:** a later bug-fix commit touches one of the same files within 90 days.",
         f"- **OK repos (`>= 150` scored commits and `>= 30` positives):** {', '.join(res['ok_repos']) if res['ok_repos'] else 'none'}",
