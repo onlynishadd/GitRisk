@@ -1,3 +1,5 @@
+export type ApiMode = "server" | "static" | "hybrid";
+
 export type JobExecutionStatus =
   | "queued"
   | "running"
@@ -40,6 +42,9 @@ export interface RepoSummary {
   name: string;
   latest_job_id: string | null;
   created_at: string;
+  date?: string | null;
+  file_count?: number;
+  is_seeded?: boolean;
 }
 
 export interface Reason {
@@ -83,5 +88,36 @@ export interface RiskResponse {
   model_name: string | null;
   trained_at: string | null;
   previous_run_at?: string | null;
+  analysis_date?: string | null;
+  is_seeded?: boolean;
+  truncated?: boolean;
+  total_files?: number;
   files: FileRisk[];
+}
+
+export interface SeedIndexEntry {
+  repo: string;
+  date: string | null;
+  file_count: number;
+}
+
+export interface SeedFileRow {
+  rank: number;
+  path: string;
+  percentile: number;
+  level: RiskLevel;
+  nloc?: number | null;
+  reasons: Reason[];
+  functions: FunctionRisk[];
+}
+
+export interface SeedRepoPayload {
+  repo: string;
+  url: string;
+  analysis_date: string | null;
+  model_name: string | null;
+  trained_at: string | null;
+  truncated?: boolean;
+  total_files?: number;
+  files: SeedFileRow[];
 }

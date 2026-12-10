@@ -153,6 +153,7 @@ body {
   font-size: var(--text-md);
   font-weight: 700;
   color: var(--ink);
+  text-decoration: none;
 }
 
 .header-link {
@@ -299,12 +300,15 @@ body {
 
 .repo-link-btn,
 .repo-toggle-btn {
+  display: inline-flex;
+  align-items: center;
   min-height: 40px;
   padding: var(--space-1) 0;
   font-family: var(--font-body);
   font-size: var(--text-xs);
   font-weight: 500;
   text-align: left;
+  text-decoration: none;
   color: var(--ink-2);
   background: transparent;
   border: none;
@@ -313,7 +317,7 @@ body {
   cursor: pointer;
 }
 
-.repo-link-btn:hover:not(:disabled),
+.repo-link-btn:hover:not(:disabled):not(.is-disabled),
 .repo-toggle-btn:hover:not(:disabled) {
   color: var(--ink);
 }
@@ -332,6 +336,7 @@ body {
 }
 
 .repo-link-btn:disabled,
+.repo-link-btn.is-disabled,
 .repo-toggle-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -395,6 +400,14 @@ body {
 .cancel-btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.waking-notice {
+  margin: 0;
+  max-width: 70ch;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .progress-segments {
@@ -510,6 +523,59 @@ body {
   margin: 0;
   border: 0;
   background-color: var(--rule);
+}
+
+/* ==========================================================================
+   Not Analyzed Static Notice (neutral info, no error styling)
+   ========================================================================== */
+.not-analyzed-section {
+  padding-top: var(--space-2);
+}
+
+.not-analyzed-body {
+  padding-left: var(--space-4);
+  border-left: 3px solid var(--rule);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.not-analyzed-heading {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+}
+
+.not-analyzed-copy {
+  margin: 0;
+  max-width: 70ch;
+  font-size: var(--text-base);
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.command-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.command-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
+
+.command-label {
+  font-family: var(--font-display);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink);
 }
 
 /* ==========================================================================

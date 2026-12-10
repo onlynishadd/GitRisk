@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { JobStage, JobStatus } from "../api/types";
+import { README_URL } from "../lib/constants";
+import {
+  SERVER_RESTARTED_MESSAGE,
+  SERVER_UNREACHABLE_MESSAGE,
+} from "../hooks/useJobPolling";
 import {
   PIPELINE_STAGES,
   type PipelineStage,
@@ -18,6 +23,9 @@ interface JobProgressProps {
   error: string | null;
   startingLabel?: string | null;
   isCancelling?: boolean;
+  isWaking?: boolean;
+  isUnreachable?: boolean;
+  isLostJob?: boolean;
   onCancel?: () => void;
   onRevealReady: (job: JobStatus) => void;
   onRetry: () => void;
@@ -44,6 +52,9 @@ export function JobProgress({
   error,
   startingLabel = null,
   isCancelling = false,
+  isWaking = false,
+  isUnreachable = false,
+  isLostJob = false,
   onCancel,
   onRevealReady,
   onRetry,
@@ -77,9 +88,14 @@ export function JobProgress({
 
   const activeStage: JobStage = job?.stage ?? "queued";
   const isCancelled = job?.status === "cancelled";
-  const isFailed = !isCancelled && (job?.status === "failed" || error !== null);
+  const isFailed =
+    !isCancelled && (job?.status === "failed" || error !== null || isUnreachable || isLostJob);
   const isDone = job?.status === "done";
-  const displayError = job?.error ?? error;
+  const displayError = isUnreachable
+    ? SERVER_UNREACHABLE_MESSAGE
+    : isLostJob
+      ? SERVER_RESTARTED_MESSAGE
+      : (job?.error ?? error);
   const reducedMotion = getPrefersReducedMotion();
 
   useEffect(() => {
@@ -204,6 +220,12 @@ export function JobProgress({
         </div>
       </div>
 
+      {isWaking && !isFailed && !isCancelled && !isDone && (
+        <p className="waking-notice" role="status" aria-live="polite">
+          Waking the analysis server, this can take about a minute.
+        </p>
+      )}
+
       <div
         className="progress-bar-wrap"
         role="progressbar"
@@ -263,11 +285,26 @@ export function JobProgress({
       {isFailed && displayError && (
         <div className="failure-panel" role="alert">
           <p className="failure-message">{displayError}</p>
-          <p className="failure-hint">
-            Check the URL is a public GitHub repository and try again.
-          </p>
+          {isUnreachable ? (
+            <p className="failure-hint">
+              Setup instructions are in the{" "}
+              <a
+                href={README_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="header-link"
+              >
+                GitRisk README
+              </a>
+              .
+            </p>
+          ) : !isLostJob ? (
+            <p className="failure-hint">
+              Check the URL is a public GitHub repository and try again.
+            </p>
+          ) : null}
           <button type="button" className="retry-btn" onClick={onRetry}>
-            Try again
+            {isLostJob ? "Start again" : "Try again"}
           </button>
         </div>
       )}

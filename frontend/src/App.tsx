@@ -1,18 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { analyzeRepo, cancelJob, getRisk, listRepos } from "./api/client";
-import type { JobStatus, RepoSummary, RiskResponse } from "./api/types";
+import {
+  API_MODE,
+  analyzeRepo,
+  cancelJob,
+  getRisk,
+  getSeedRisk,
+  listRepos,
+  pingHealth,
+} from "./api/client";
+import type { ApiMode, JobStatus, RepoSummary, RiskResponse } from "./api/types";
 import { ActionSnippet } from "./components/ActionSnippet";
 import { JobProgress } from "./components/JobProgress";
+import { NotAnalyzedNotice } from "./components/NotAnalyzedNotice";
 import { RepoForm } from "./components/RepoForm";
 import { RiskTable } from "./components/RiskTable";
-import { useJobPolling } from "./hooks/useJobPolling";
-import { APP_NAME, EVALUATION_GUIDE_URL } from "./lib/constants";
-import { parseRepoPathname } from "./lib/paths";
+import {
+  SERVER_UNREACHABLE_MESSAGE,
+  useJobPolling,
+} from "./hooks/useJobPolling";
+import { APP_NAME, EVALUATION_GUIDE_URL, README_URL } from "./lib/constants";
+import { type ParsedRepoSlug, parseGitHubRepoUrl, parseRepoPathname } from "./lib/paths";
+import { type WakeController, startWakeMonitor } from "./lib/wake";
 
-type AppPhase = "idle" | "analyzing" | "results" | "error";
-type ResultsSource = "job" | "saved" | null;
+type AppPhase = "idle" | "analyzing" | "results" | "not_analyzed" | "error";
+type ResultsSource = "job" | "saved" | "seed" | null;
 
-function formatTrainedDate(iso: string | null): string | null {
+interface AppProps {
+  apiMode?: ApiMode;
+}
+
+function formatTrainedDate(iso: string | null | undefined): string | null {
   if (!iso) {
     return null;
   }
@@ -37,7 +54,19 @@ function pushRepoHistoryPath(owner: string, name: string): void {
   }
 }
 
-export function App() {
+function findMatchingRepo(
+  items: readonly RepoSummary[],
+  slug: ParsedRepoSlug,
+): RepoSummary | undefined {
+  return items.find(
+    (repo) =>
+      repo.latest_job_id !== null &&
+      repo.owner.toLowerCase() === slug.owner.toLowerCase() &&
+      repo.name.toLowerCase() === slug.name.toLowerCase(),
+  );
+}
+
+export function App({ apiMode = API_MODE }: AppProps) {
   const [initialSlug] = useState(() =>
     typeof window !== "undefined"
       ? parseRepoPathname(window.location.pathname)
@@ -51,7 +80,8 @@ export function App() {
   const [phase, setPhase] = useState<AppPhase>("idle");
   const [resultsSource, setResultsSource] = useState<ResultsSource>(null);
   const [repos, setRepos] = useState<RepoSummary[]>([]);
-  const [selectedRepoId, setSelectedRepoId] = useState<number | null>(null);
+  const [selectedRepoSlug, setSelectedRepoSlug] = useState<string | null>(null);
+  const [unseededSlug, setUnseededSlug] = useState<ParsedRepoSlug | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobSessionKey, setJobSessionKey] = useState(0);
   const [startingLabel, setStartingLabel] = useState<string | null>(null);
@@ -60,12 +90,36 @@ export function App() {
   const [lastSubmittedUrl, setLastSubmittedUrl] = useState<string | null>(null);
   const [lastSubmittedForce, setLastSubmittedForce] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
+  const [analyzeWaking, setAnalyzeWaking] = useState(false);
+  const [analyzeUnreachable, setAnalyzeUnreachable] = useState(false);
 
   const pendingRiskRef = useRef<RiskResponse | null>(null);
   const revealReadyRef = useRef<boolean>(false);
   const reposRef = useRef<RepoSummary[]>([]);
+  const hasPingedHealthRef = useRef(false);
+  const analyzeAbortRef = useRef<AbortController | null>(null);
+  const analyzeWakeControllerRef = useRef<WakeController | null>(null);
 
-  const { job, error: pollError } = useJobPolling(activeJobId);
+  const {
+    job,
+    error: pollError,
+    isWaking: pollWaking,
+    isUnreachable: pollUnreachable,
+    isLostJob,
+  } = useJobPolling(activeJobId, apiMode);
+
+  const clearAnalyzeTimers = useCallback((): void => {
+    analyzeWakeControllerRef.current?.cancel();
+    analyzeWakeControllerRef.current = null;
+    analyzeAbortRef.current?.abort();
+    analyzeAbortRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearAnalyzeTimers();
+    };
+  }, [clearAnalyzeTimers]);
 
   const commitJobResultsIfReady = useCallback((): void => {
     const fetched = pendingRiskRef.current;
@@ -73,7 +127,8 @@ export function App() {
       return;
     }
     setRiskData(fetched);
-    setSelectedRepoId(fetched.repo_id);
+    setSelectedRepoSlug(`${fetched.owner}/${fetched.name}`);
+    setUnseededSlug(null);
     setResultsSource("job");
     setPhase("results");
     setActiveJobId(null);
@@ -85,27 +140,64 @@ export function App() {
 
   const refreshRepos = useCallback(async (): Promise<RepoSummary[]> => {
     try {
-      const items = await listRepos();
+      const items = await listRepos({ mode: apiMode });
       reposRef.current = items;
       setRepos(items);
       return items;
     } catch {
       return reposRef.current;
     }
-  }, []);
+  }, [apiMode]);
 
-  const loadSavedRepo = useCallback(
-    async (repoId: number, pushHistory = true): Promise<void> => {
+  const loadSeededRepo = useCallback(
+    async (
+      owner: string,
+      name: string,
+      pushHistory = true,
+    ): Promise<boolean> => {
+      clearAnalyzeTimers();
       setActiveJobId(null);
       pendingRiskRef.current = null;
       revealReadyRef.current = false;
+      setAnalyzeWaking(false);
+      setAnalyzeUnreachable(false);
       setErrorMessage(null);
       setStartingLabel(null);
-      setSelectedRepoId(repoId);
+
+      const seeded = await getSeedRisk(owner, name);
+      if (!seeded) {
+        return false;
+      }
+      setRiskData(seeded);
+      setUnseededSlug(null);
+      setSelectedRepoSlug(`${seeded.owner}/${seeded.name}`);
+      setUrlInput(`https://github.com/${seeded.owner}/${seeded.name}`);
+      setResultsSource("seed");
+      setPhase("results");
+      if (pushHistory) {
+        pushRepoHistoryPath(seeded.owner, seeded.name);
+      }
+      return true;
+    },
+    [clearAnalyzeTimers],
+  );
+
+  const loadSavedRepo = useCallback(
+    async (repoId: number, pushHistory = true): Promise<void> => {
+      clearAnalyzeTimers();
+      setActiveJobId(null);
+      pendingRiskRef.current = null;
+      revealReadyRef.current = false;
+      setAnalyzeWaking(false);
+      setAnalyzeUnreachable(false);
+      setErrorMessage(null);
+      setStartingLabel(null);
+      setUnseededSlug(null);
 
       try {
-        const risk = await getRisk(repoId, 500, "previous");
+        const risk = await getRisk(repoId, 500, "previous", { mode: apiMode });
         setRiskData(risk);
+        setSelectedRepoSlug(`${risk.owner}/${risk.name}`);
         setUrlInput(`https://github.com/${risk.owner}/${risk.name}`);
         setResultsSource("saved");
         setPhase("results");
@@ -119,7 +211,7 @@ export function App() {
         setPhase("error");
       }
     },
-    [],
+    [apiMode, clearAnalyzeTimers],
   );
 
   const startAnalysis = useCallback(
@@ -128,32 +220,122 @@ export function App() {
       customStartLabel: string | null = null,
       force = false,
     ): Promise<void> => {
+      clearAnalyzeTimers();
       setLastSubmittedUrl(repoUrl);
       setLastSubmittedForce(force);
       setIsCancelling(false);
+      setAnalyzeWaking(false);
+      setAnalyzeUnreachable(false);
       setErrorMessage(null);
       setRiskData(null);
+      setUnseededSlug(null);
       pendingRiskRef.current = null;
       revealReadyRef.current = false;
-      setSelectedRepoId(null);
+      setSelectedRepoSlug(null);
       setResultsSource(null);
       setActiveJobId(null);
       setStartingLabel(customStartLabel);
       setJobSessionKey((prev) => prev + 1);
       setPhase("analyzing");
 
+      const controller = new AbortController();
+      analyzeAbortRef.current = controller;
+
+      if (apiMode === "hybrid") {
+        analyzeWakeControllerRef.current = startWakeMonitor({
+          onWaking: () => setAnalyzeWaking(true),
+          onAbort: () => controller.abort(),
+          onUnreachable: () => {
+            setAnalyzeWaking(false);
+            setAnalyzeUnreachable(true);
+            setStartingLabel(null);
+            setErrorMessage(SERVER_UNREACHABLE_MESSAGE);
+            setPhase("error");
+          },
+        });
+      }
+
       try {
-        const created = await analyzeRepo(repoUrl, force);
+        const created = await analyzeRepo(
+          repoUrl,
+          force,
+          controller.signal,
+          { mode: apiMode },
+        );
+        clearAnalyzeTimers();
+        setAnalyzeWaking(false);
+        setAnalyzeUnreachable(false);
         setActiveJobId(created.job_id);
       } catch (err) {
+        clearAnalyzeTimers();
+        setAnalyzeWaking(false);
         setStartingLabel(null);
+        if (err instanceof Error && err.name === "AbortError") {
+          setAnalyzeUnreachable(true);
+          setErrorMessage(SERVER_UNREACHABLE_MESSAGE);
+          setPhase("error");
+          return;
+        }
         setErrorMessage(
           err instanceof Error ? err.message : "Unable to start analysis.",
         );
         setPhase("error");
       }
     },
-    [],
+    [apiMode, clearAnalyzeTimers],
+  );
+
+  const openRepoBySlug = useCallback(
+    async (
+      slug: ParsedRepoSlug,
+      knownItems: readonly RepoSummary[],
+      pushHistory: boolean,
+    ): Promise<void> => {
+      if (pushHistory) {
+        pushRepoHistoryPath(slug.owner, slug.name);
+      }
+
+      if (apiMode === "server") {
+        const match = findMatchingRepo(knownItems, slug);
+        if (match) {
+          await loadSavedRepo(match.id, false);
+        } else {
+          await startAnalysis(
+            `https://github.com/${slug.owner}/${slug.name}`,
+            `Starting analysis of ${slug.owner}/${slug.name}`,
+          );
+        }
+        return;
+      }
+
+      const match = findMatchingRepo(knownItems, slug);
+      const targetOwner = match?.owner ?? slug.owner;
+      const targetName = match?.name ?? slug.name;
+      const loaded = await loadSeededRepo(targetOwner, targetName, false);
+      if (loaded) {
+        return;
+      }
+
+      if (apiMode === "static") {
+        clearAnalyzeTimers();
+        setActiveJobId(null);
+        setRiskData(null);
+        setErrorMessage(null);
+        setSelectedRepoSlug(`${slug.owner}/${slug.name}`);
+        setUrlInput(`https://github.com/${slug.owner}/${slug.name}`);
+        setResultsSource(null);
+        setUnseededSlug(slug);
+        setPhase("not_analyzed");
+        return;
+      }
+
+      // hybrid mode: non-seeded repository runs on the optional analysis server.
+      await startAnalysis(
+        `https://github.com/${slug.owner}/${slug.name}`,
+        `Starting analysis of ${slug.owner}/${slug.name}`,
+      );
+    },
+    [apiMode, clearAnalyzeTimers, loadSavedRepo, loadSeededRepo, startAnalysis],
   );
 
   useEffect(() => {
@@ -161,64 +343,47 @@ export function App() {
     void (async () => {
       let items: RepoSummary[] = [];
       try {
-        items = await listRepos();
+        items = await listRepos({ mode: apiMode });
         if (cancelled) return;
         reposRef.current = items;
         setRepos(items);
       } catch {
-        // Empty saved repo list is fine on startup.
+        // Empty repo list is fine on startup.
       }
 
       const routeSlug = initialSlug;
       if (!routeSlug || cancelled) {
         return;
       }
-      const match = items.find(
-        (repo) =>
-          repo.latest_job_id !== null &&
-          repo.owner.toLowerCase() === routeSlug.owner.toLowerCase() &&
-          repo.name.toLowerCase() === routeSlug.name.toLowerCase(),
-      );
-      if (match) {
-        await loadSavedRepo(match.id, false);
-      } else {
-        await startAnalysis(
-          `https://github.com/${routeSlug.owner}/${routeSlug.name}`,
-          `Starting analysis of ${routeSlug.owner}/${routeSlug.name}`,
-        );
-      }
+      await openRepoBySlug(routeSlug, items, false);
     })();
     return () => {
       cancelled = true;
     };
-  }, [initialSlug, loadSavedRepo, startAnalysis]);
+  }, [apiMode, initialSlug, openRepoBySlug]);
 
   useEffect(() => {
     const onPopState = (): void => {
       const slug = parseRepoPathname(window.location.pathname);
       if (!slug) {
+        clearAnalyzeTimers();
         setActiveJobId(null);
         setErrorMessage(null);
         setRiskData(null);
-        setSelectedRepoId(null);
+        setUnseededSlug(null);
+        setSelectedRepoSlug(null);
         setResultsSource(null);
         setStartingLabel(null);
+        setAnalyzeWaking(false);
+        setAnalyzeUnreachable(false);
         setPhase("idle");
         return;
       }
-      const match = reposRef.current.find(
-        (repo) =>
-          repo.latest_job_id !== null &&
-          repo.owner.toLowerCase() === slug.owner.toLowerCase() &&
-          repo.name.toLowerCase() === slug.name.toLowerCase(),
-      );
-      if (match) {
-        void loadSavedRepo(match.id, false);
-      }
+      void openRepoBySlug(slug, reposRef.current, false);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [loadSavedRepo]);
+  }, [clearAnalyzeTimers, openRepoBySlug]);
 
   useEffect(() => {
     if (!activeJobId || !job || job.status !== "done") {
@@ -228,10 +393,10 @@ export function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const [risk] = await Promise.all([
-          getRisk(job.repo_id, 500, "previous"),
-          refreshRepos(),
-        ]);
+        const riskPromise = getRisk(job.repo_id, 500, "previous", { mode: apiMode });
+        const reposPromise =
+          apiMode === "server" ? refreshRepos() : Promise.resolve(reposRef.current);
+        const [risk] = await Promise.all([riskPromise, reposPromise]);
         if (cancelled) return;
         pendingRiskRef.current = risk;
         commitJobResultsIfReady();
@@ -247,7 +412,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeJobId, commitJobResultsIfReady, job, refreshRepos]);
+  }, [activeJobId, apiMode, commitJobResultsIfReady, job, refreshRepos]);
 
   const handleRevealReady = useCallback(
     (_completedJob: JobStatus): void => {
@@ -258,14 +423,24 @@ export function App() {
   );
 
   const isJobCancelled = activeJobId !== null && job?.status === "cancelled";
+  const effectiveUnreachable = analyzeUnreachable || pollUnreachable;
+  const effectiveWaking =
+    !isJobCancelled &&
+    !effectiveUnreachable &&
+    job?.status !== "done" &&
+    job?.status !== "failed" &&
+    (analyzeWaking || pollWaking);
   const hasJobFailure =
     activeJobId !== null &&
     !isJobCancelled &&
     (pollError !== null || job?.status === "failed");
-  const effectivePhase: AppPhase = hasJobFailure ? "error" : phase;
+  const effectivePhase: AppPhase =
+    hasJobFailure || effectiveUnreachable ? "error" : phase;
   const effectiveError: string | null = hasJobFailure
     ? (pollError ?? job?.error ?? "Analysis failed.")
-    : errorMessage;
+    : effectiveUnreachable
+      ? SERVER_UNREACHABLE_MESSAGE
+      : errorMessage;
 
   const isRunning = effectivePhase === "analyzing" && !isJobCancelled;
 
@@ -275,7 +450,7 @@ export function App() {
     }
     setIsCancelling(true);
     try {
-      await cancelJob(activeJobId);
+      await cancelJob(activeJobId, { mode: apiMode });
     } catch (err) {
       setIsCancelling(false);
       setErrorMessage(
@@ -286,32 +461,76 @@ export function App() {
   };
 
   const clearOldErrors = (clearSavedResults: boolean): void => {
+    clearAnalyzeTimers();
     setActiveJobId(null);
+    setAnalyzeWaking(false);
+    setAnalyzeUnreachable(false);
     pendingRiskRef.current = null;
     revealReadyRef.current = false;
     setStartingLabel(null);
     setErrorMessage(null);
+    setUnseededSlug(null);
     if (clearSavedResults || resultsSource === "job") {
       setRiskData(null);
-      setSelectedRepoId(null);
+      setSelectedRepoSlug(null);
       setResultsSource(null);
       setPhase("idle");
-    } else if (resultsSource === "saved") {
+    } else if (resultsSource === "saved" || resultsSource === "seed") {
       setPhase("results");
     } else {
       setPhase("idle");
     }
   };
 
+  const handleUrlFocus = (): void => {
+    if (apiMode === "hybrid" && !hasPingedHealthRef.current) {
+      hasPingedHealthRef.current = true;
+      pingHealth({ mode: apiMode });
+    }
+  };
+
   const handleUrlChange = (value: string): void => {
     setUrlInput(value);
-    if (effectivePhase === "error" || activeJobId !== null || resultsSource === "job") {
+    if (
+      effectivePhase === "error" ||
+      effectivePhase === "not_analyzed" ||
+      activeJobId !== null ||
+      resultsSource === "job"
+    ) {
       clearOldErrors(false);
     }
   };
 
   const handleValidationFail = (): void => {
     clearOldErrors(false);
+  };
+
+  const handleFormAnalyze = (canonicalUrl: string): void => {
+    const parsed = parseGitHubRepoUrl(canonicalUrl);
+    if (!parsed) {
+      return;
+    }
+    if (apiMode === "static" || apiMode === "hybrid") {
+      void openRepoBySlug(
+        { owner: parsed.owner, name: parsed.name },
+        reposRef.current,
+        true,
+      );
+      return;
+    }
+    void startAnalysis(canonicalUrl);
+  };
+
+  const handleSelectRepo = (repo: RepoSummary): void => {
+    if (repo.is_seeded || apiMode !== "server") {
+      void openRepoBySlug(
+        { owner: repo.owner, name: repo.name },
+        reposRef.current,
+        true,
+      );
+      return;
+    }
+    void loadSavedRepo(repo.id, true);
   };
 
   const handleRetry = (): void => {
@@ -322,17 +541,37 @@ export function App() {
   };
 
   const showProgressArea =
-    effectivePhase === "analyzing" || (effectivePhase === "error" && activeJobId !== null);
+    effectivePhase === "analyzing" ||
+    (effectivePhase === "error" && (activeJobId !== null || effectiveUnreachable));
   const showNonJobError =
-    effectivePhase === "error" && activeJobId === null && effectiveError !== null;
+    effectivePhase === "error" &&
+    activeJobId === null &&
+    !effectiveUnreachable &&
+    effectiveError !== null;
+  const showNotAnalyzed = effectivePhase === "not_analyzed" && unseededSlug !== null;
   const showResults = effectivePhase === "results" && riskData !== null;
 
-  const formattedDate = riskData ? formatTrainedDate(riskData.trained_at) : null;
-  const footerParts = [
-    riskData?.model_name ? `Model ${riskData.model_name}` : null,
-    formattedDate ? `trained ${formattedDate}` : null,
-    "Scores rank files within this repository; they are not probabilities.",
-  ].filter((part): part is string => part !== null);
+  const isSeededView =
+    (apiMode === "static" || apiMode === "hybrid") && Boolean(riskData?.is_seeded);
+  const showAnalyzeAgain =
+    apiMode === "server" || (apiMode === "hybrid" && !riskData?.is_seeded);
+
+  const formattedDate = riskData
+    ? formatTrainedDate(riskData.analysis_date ?? riskData.trained_at)
+    : null;
+  const footerParts = isSeededView
+    ? [
+        formattedDate
+          ? `Results are from ${formattedDate}`
+          : "Results are from an earlier analysis",
+        "Run GitRisk yourself for the latest",
+        "Scores rank files within this repository; they are not probabilities.",
+      ]
+    : [
+        riskData?.model_name ? `Model ${riskData.model_name}` : null,
+        formattedDate ? `trained ${formattedDate}` : null,
+        "Scores rank files within this repository; they are not probabilities.",
+      ].filter((part): part is string => part !== null);
 
   return (
     <div className="page-shell">
@@ -341,7 +580,23 @@ export function App() {
       </a>
 
       <header className="site-header">
-        <span className="wordmark">{APP_NAME}</span>
+        <a
+          href="/"
+          className="wordmark"
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+              return;
+            }
+            e.preventDefault();
+            if (window.location.pathname !== "/") {
+              window.history.pushState({}, "", "/");
+            }
+            clearOldErrors(true);
+            setUrlInput("");
+          }}
+        >
+          {APP_NAME}
+        </a>
         <a
           href={EVALUATION_GUIDE_URL}
           className="header-link"
@@ -364,13 +619,15 @@ export function App() {
         </section>
 
         <RepoForm
+          apiMode={apiMode}
           urlInput={urlInput}
           isRunning={isRunning}
           repos={repos}
-          selectedRepoId={selectedRepoId}
+          selectedRepoSlug={selectedRepoSlug}
           onUrlChange={handleUrlChange}
-          onAnalyze={(url) => void startAnalysis(url)}
-          onSelectRepo={(id) => void loadSavedRepo(id, true)}
+          onUrlFocus={handleUrlFocus}
+          onAnalyze={handleFormAnalyze}
+          onSelectRepo={handleSelectRepo}
           onValidationFail={handleValidationFail}
         />
 
@@ -381,6 +638,9 @@ export function App() {
             error={effectiveError}
             startingLabel={startingLabel}
             isCancelling={isCancelling}
+            isWaking={effectiveWaking}
+            isUnreachable={effectiveUnreachable}
+            isLostJob={isLostJob}
             onCancel={() => void handleCancel()}
             onRevealReady={handleRevealReady}
             onRetry={handleRetry}
@@ -392,7 +652,16 @@ export function App() {
             <div className="failure-panel">
               <p className="failure-message">{effectiveError}</p>
               <p className="failure-hint">
-                Check the URL is a public GitHub repository and try again.
+                See setup instructions in the{" "}
+                <a
+                  href={README_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="header-link"
+                >
+                  GitRisk README
+                </a>
+                .
               </p>
               {lastSubmittedUrl && (
                 <button type="button" className="retry-btn" onClick={handleRetry}>
@@ -403,6 +672,16 @@ export function App() {
           </section>
         )}
 
+        {showNotAnalyzed && unseededSlug && (
+          <>
+            <hr className="section-rule" />
+            <NotAnalyzedNotice
+              owner={unseededSlug.owner}
+              name={unseededSlug.name}
+            />
+          </>
+        )}
+
         {showResults && riskData && (
           <>
             <hr className="section-rule" />
@@ -411,19 +690,27 @@ export function App() {
               files={riskData.files}
               repoSlug={`${riskData.owner}/${riskData.name}`}
               modelName={riskData.model_name}
-              trainedAt={riskData.trained_at}
+              trainedAt={riskData.analysis_date ?? riskData.trained_at}
               previousRunAt={riskData.previous_run_at ?? null}
-              onAnalyzeAgain={() =>
-                void startAnalysis(
-                  `https://github.com/${riskData.owner}/${riskData.name}`,
-                  `Starting new analysis of ${riskData.owner}/${riskData.name}`,
-                  true,
-                )
+              onAnalyzeAgain={
+                showAnalyzeAgain
+                  ? () =>
+                      void startAnalysis(
+                        `https://github.com/${riskData.owner}/${riskData.name}`,
+                        `Starting new analysis of ${riskData.owner}/${riskData.name}`,
+                        true,
+                      )
+                  : undefined
               }
             />
             <ActionSnippet owner={riskData.owner} name={riskData.name} />
             <footer className="results-footer">
-              <p className="footer-note">{footerParts.join(". ")}</p>
+              <p className="footer-note">
+                {footerParts.join(". ")}
+                {riskData.truncated && riskData.total_files
+                  ? ` Showing top ${riskData.files.length} of ${riskData.total_files} files.`
+                  : ""}
+              </p>
             </footer>
           </>
         )}

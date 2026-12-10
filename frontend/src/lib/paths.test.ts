@@ -49,13 +49,16 @@ describe("parseRepoPathname & parseGitHubRepoUrl", () => {
     });
   });
 
-  it("ignores empty, single-segment, and reserved paths (about, api, assets)", () => {
+  it("ignores empty, single-segment, and reserved paths (about, api, assets, seed)", () => {
     expect(parseRepoPathname("/")).toBeNull();
     expect(parseRepoPathname("/about")).toBeNull();
     expect(parseRepoPathname("/api")).toBeNull();
     expect(parseRepoPathname("/assets")).toBeNull();
+    expect(parseRepoPathname("/seed")).toBeNull();
     expect(parseRepoPathname("/api/repos")).toBeNull();
     expect(parseRepoPathname("/assets/main.js")).toBeNull();
+    expect(parseRepoPathname("/seed/index.json")).toBeNull();
+    expect(parseRepoPathname("/seed/psf__requests.json")).toBeNull();
     expect(parseRepoPathname("/psf")).toBeNull();
     expect(parseRepoPathname("/psf/requests/issues/12")).toBeNull();
   });

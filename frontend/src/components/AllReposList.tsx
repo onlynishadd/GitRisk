@@ -2,15 +2,15 @@ import type { RepoSummary } from "../api/types";
 
 interface AllReposListProps {
   repos: RepoSummary[];
-  selectedRepoId: number | null;
+  selectedRepoSlug: string | null;
   disabled: boolean;
-  onSelectRepo: (repoId: number) => void;
+  onSelectRepo: (repo: RepoSummary) => void;
   onCollapse: () => void;
 }
 
 export default function AllReposList({
   repos,
-  selectedRepoId,
+  selectedRepoSlug,
   disabled,
   onSelectRepo,
   onCollapse,
@@ -18,18 +18,31 @@ export default function AllReposList({
   return (
     <>
       {repos.map((repo) => {
-        const isActive = repo.id === selectedRepoId;
+        const slug = `${repo.owner}/${repo.name}`;
+        const isActive =
+          selectedRepoSlug !== null &&
+          selectedRepoSlug.toLowerCase() === slug.toLowerCase();
         return (
-          <button
-            key={repo.id}
-            type="button"
-            disabled={disabled}
-            aria-pressed={isActive}
-            className={`repo-link-btn${isActive ? " is-active" : ""}`}
-            onClick={() => onSelectRepo(repo.id)}
+          <a
+            key={slug}
+            href={`/${slug}`}
+            aria-current={isActive ? "page" : undefined}
+            aria-disabled={disabled || undefined}
+            className={`repo-link-btn${isActive ? " is-active" : ""}${
+              disabled ? " is-disabled" : ""
+            }`}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+                return;
+              }
+              e.preventDefault();
+              if (!disabled) {
+                onSelectRepo(repo);
+              }
+            }}
           >
-            {repo.owner}/{repo.name}
-          </button>
+            {slug}
+          </a>
         );
       })}
       <button

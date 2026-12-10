@@ -1,5 +1,5 @@
 const TEST_DIR_SEGMENTS = new Set(["test", "tests", "testing"]);
-const RESERVED_PREFIXES = new Set(["about", "api", "assets"]);
+const RESERVED_PREFIXES = new Set(["about", "api", "assets", "seed"]);
 const VALID_SEGMENT_RE = /^[\w.-]+$/;
 
 export interface ParsedRepoSlug {

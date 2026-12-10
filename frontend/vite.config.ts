@@ -71,4 +71,13 @@ function preloadHeadingFontPlugin(): Plugin {
 
 export default defineConfig({
   plugins: [react(), preloadHeadingFontPlugin()],
+  server: {
+    proxy: {
+      "/health": "http://127.0.0.1:8000",
+      "/analyze": "http://127.0.0.1:8000",
+      "/jobs": "http://127.0.0.1:8000",
+      "/repos": "http://127.0.0.1:8000",
+      "/pr-risk": "http://127.0.0.1:8000",
+    },
+  },
 });

@@ -1,27 +1,31 @@
 import { type FormEvent, Suspense, lazy, useMemo, useState } from "react";
-import type { RepoSummary } from "../api/types";
+import type { ApiMode, RepoSummary } from "../api/types";
 import { INITIAL_SAVED_REPOS } from "../lib/constants";
 import { parseGitHubRepoUrl } from "../lib/paths";
 
 const AllReposList = lazy(() => import("./AllReposList"));
 
 interface RepoFormProps {
+  apiMode: ApiMode;
   urlInput: string;
   isRunning: boolean;
   repos: RepoSummary[];
-  selectedRepoId: number | null;
+  selectedRepoSlug: string | null;
   onUrlChange: (value: string) => void;
+  onUrlFocus?: () => void;
   onAnalyze: (repoUrl: string) => void;
-  onSelectRepo: (repoId: number) => void;
+  onSelectRepo: (repo: RepoSummary) => void;
   onValidationFail: () => void;
 }
 
 export function RepoForm({
+  apiMode,
   urlInput,
   isRunning,
   repos,
-  selectedRepoId,
+  selectedRepoSlug,
   onUrlChange,
+  onUrlFocus,
   onAnalyze,
   onSelectRepo,
   onValidationFail,
@@ -57,6 +61,8 @@ export function RepoForm({
 
   const initialRepos = finishedRepos.slice(0, INITIAL_SAVED_REPOS);
   const hasMoreRepos = finishedRepos.length > INITIAL_SAVED_REPOS;
+  const repoListLabel =
+    apiMode === "server" ? "Previously analyzed" : "Seeded repositories";
 
   return (
     <section className="form-section" aria-label="Analyze a repository">
@@ -70,6 +76,7 @@ export function RepoForm({
               id="repo-url-input"
               type="url"
               value={urlInput}
+              onFocus={onUrlFocus}
               onChange={(e) => {
                 onUrlChange(e.target.value);
                 if (validationError) {
@@ -95,18 +102,18 @@ export function RepoForm({
       </form>
 
       {finishedRepos.length > 0 && (
-        <div className="saved-repos" aria-label="Previously analyzed repositories">
-          <span className="saved-repos-label">Previously analyzed</span>
+        <div className="saved-repos" aria-label={repoListLabel}>
+          <span className="saved-repos-label">{repoListLabel}</span>
           <div className="saved-repos-list">
             {showAllRepos ? (
               <Suspense fallback={null}>
                 <AllReposList
                   repos={finishedRepos}
-                  selectedRepoId={selectedRepoId}
+                  selectedRepoSlug={selectedRepoSlug}
                   disabled={isRunning}
-                  onSelectRepo={(id) => {
+                  onSelectRepo={(repo) => {
                     setValidationError(null);
-                    onSelectRepo(id);
+                    onSelectRepo(repo);
                   }}
                   onCollapse={() => setShowAllRepos(false)}
                 />
@@ -114,21 +121,38 @@ export function RepoForm({
             ) : (
               <>
                 {initialRepos.map((repo) => {
-                  const isActive = repo.id === selectedRepoId;
+                  const slug = `${repo.owner}/${repo.name}`;
+                  const isActive =
+                    selectedRepoSlug !== null &&
+                    selectedRepoSlug.toLowerCase() === slug.toLowerCase();
                   return (
-                    <button
-                      key={repo.id}
-                      type="button"
-                      disabled={isRunning}
-                      aria-pressed={isActive}
-                      className={`repo-link-btn${isActive ? " is-active" : ""}`}
-                      onClick={() => {
-                        setValidationError(null);
-                        onSelectRepo(repo.id);
+                    <a
+                      key={slug}
+                      href={`/${slug}`}
+                      aria-current={isActive ? "page" : undefined}
+                      aria-disabled={isRunning || undefined}
+                      className={`repo-link-btn${isActive ? " is-active" : ""}${
+                        isRunning ? " is-disabled" : ""
+                      }`}
+                      onClick={(e) => {
+                        if (
+                          e.metaKey ||
+                          e.ctrlKey ||
+                          e.shiftKey ||
+                          e.altKey ||
+                          e.button !== 0
+                        ) {
+                          return;
+                        }
+                        e.preventDefault();
+                        if (!isRunning) {
+                          setValidationError(null);
+                          onSelectRepo(repo);
+                        }
                       }}
                     >
-                      {repo.owner}/{repo.name}
-                    </button>
+                      {slug}
+                    </a>
                   );
                 })}
                 {hasMoreRepos && (

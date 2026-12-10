@@ -1,6 +1,29 @@
-import type { JobCreated, JobStatus, RepoSummary, RiskResponse } from "./types";
+import type {
+  ApiMode,
+  FileRisk,
+  JobCreated,
+  JobStatus,
+  RepoSummary,
+  RiskResponse,
+  SeedIndexEntry,
+  SeedRepoPayload,
+} from "./types";
 
-const BASE = import.meta.env.VITE_API_URL ?? "http://127.0.0.1:8000";
+export function resolveApiMode(raw: string | undefined): ApiMode {
+  const normalized = (raw ?? "").trim().toLowerCase();
+  if (normalized === "static" || normalized === "hybrid" || normalized === "server") {
+    return normalized;
+  }
+  return "server";
+}
+
+export function resolveApiBase(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  return trimmed.replace(/\/+$/, "");
+}
+
+export const API_MODE: ApiMode = resolveApiMode(import.meta.env.VITE_API_MODE);
+export const API_BASE: string = resolveApiBase(import.meta.env.VITE_API_URL);
 
 export class ApiError extends Error {
   status: number;
@@ -10,6 +33,20 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
   }
+}
+
+export interface ClientConfig {
+  mode: ApiMode;
+  baseUrl: string;
+  fetchFn: typeof fetch;
+}
+
+function defaultConfig(overrides?: Partial<ClientConfig>): ClientConfig {
+  return {
+    mode: overrides?.mode ?? API_MODE,
+    baseUrl: overrides?.baseUrl !== undefined ? resolveApiBase(overrides.baseUrl) : API_BASE,
+    fetchFn: overrides?.fetchFn ?? fetch,
+  };
 }
 
 function extractErrorMessage(body: unknown, fallback: string): string {
@@ -35,8 +72,18 @@ function extractErrorMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
+async function request<T>(
+  path: string,
+  init?: RequestInit,
+  cfgOverrides?: Partial<ClientConfig>,
+): Promise<T> {
+  const cfg = defaultConfig(cfgOverrides);
+  if (cfg.mode === "static") {
+    throw new ApiError(503, "Analysis server requests are disabled in static mode.");
+  }
+
+  const res = await cfg.fetchFn(`${cfg.baseUrl}${path}`, {
+    credentials: "omit",
     headers: { "Content-Type": "application/json" },
     ...init,
   });
@@ -48,34 +95,197 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export function normalizeSeedIndex(raw: unknown): RepoSummary[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === "object" &&
+        raw !== null &&
+        "repos" in raw &&
+        Array.isArray((raw as { repos: unknown }).repos)
+      ? (raw as { repos: unknown[] }).repos
+      : [];
+
+  const summaries: RepoSummary[] = [];
+  list.forEach((entry, idx) => {
+    if (typeof entry !== "object" || entry === null) {
+      return;
+    }
+    const item = entry as Partial<SeedIndexEntry>;
+    if (typeof item.repo !== "string") {
+      return;
+    }
+    const parts = item.repo.split("/");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+      return;
+    }
+    const [owner, name] = parts;
+    summaries.push({
+      id: -(idx + 1),
+      url: `https://github.com/${owner}/${name}`,
+      owner,
+      name,
+      latest_job_id: `seed:${owner}/${name}`,
+      created_at: item.date ?? "",
+      date: item.date ?? null,
+      file_count: typeof item.file_count === "number" ? item.file_count : 0,
+      is_seeded: true,
+    });
+  });
+  return summaries;
+}
+
+export function seedPayloadToRiskResponse(payload: SeedRepoPayload): RiskResponse {
+  const parts = payload.repo.split("/");
+  const owner = parts[0] ?? "";
+  const name = parts[1] ?? "";
+  const files: FileRisk[] = payload.files.map((row) => ({
+    file_path: row.path,
+    risk_score: 0,
+    risk_percentile: row.percentile,
+    risk_level: row.level,
+    rank: row.rank,
+    nloc: row.nloc ?? null,
+    reasons: row.reasons ?? [],
+    functions: row.functions ?? [],
+  }));
+
+  return {
+    repo_id: -1,
+    owner,
+    name,
+    url: payload.url || `https://github.com/${owner}/${name}`,
+    job_id: `seed:${owner}/${name}`,
+    model_name: payload.model_name,
+    trained_at: payload.trained_at,
+    analysis_date: payload.analysis_date,
+    is_seeded: true,
+    truncated: Boolean(payload.truncated),
+    total_files: payload.total_files ?? files.length,
+    files,
+  };
+}
+
+export async function listSeedRepos(
+  fetchFn: typeof fetch = fetch,
+): Promise<RepoSummary[]> {
+  try {
+    const res = await fetchFn("/seed/index.json", {
+      method: "GET",
+      credentials: "omit",
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const data: unknown = await res.json();
+    return normalizeSeedIndex(data);
+  } catch {
+    return [];
+  }
+}
+
+export async function getSeedRisk(
+  owner: string,
+  name: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<RiskResponse | null> {
+  try {
+    const fileName = `${encodeURIComponent(owner)}__${encodeURIComponent(name)}.json`;
+    const res = await fetchFn(`/seed/${fileName}`, {
+      method: "GET",
+      credentials: "omit",
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const data: unknown = await res.json();
+    if (
+      typeof data !== "object" ||
+      data === null ||
+      !("files" in data) ||
+      !Array.isArray((data as { files: unknown }).files) ||
+      !("repo" in data)
+    ) {
+      return null;
+    }
+    return seedPayloadToRiskResponse(data as SeedRepoPayload);
+  } catch {
+    return null;
+  }
+}
+
+export function pingHealth(cfgOverrides?: Partial<ClientConfig>): void {
+  const cfg = defaultConfig(cfgOverrides);
+  if (cfg.mode !== "hybrid") {
+    return;
+  }
+  void cfg
+    .fetchFn(`${cfg.baseUrl}/health`, {
+      method: "GET",
+      credentials: "omit",
+    })
+    .catch(() => undefined);
+}
+
 export const analyzeRepo = (
   repo_url: string,
   force = false,
+  signal?: AbortSignal,
+  cfgOverrides?: Partial<ClientConfig>,
 ): Promise<JobCreated> =>
-  request<JobCreated>("/analyze", {
-    method: "POST",
-    body: JSON.stringify(force ? { repo_url, force } : { repo_url }),
-  });
+  request<JobCreated>(
+    "/analyze",
+    {
+      method: "POST",
+      body: JSON.stringify(force ? { repo_url, force } : { repo_url }),
+      signal,
+    },
+    cfgOverrides,
+  );
 
-export const getJob = (jobId: string): Promise<JobStatus> =>
-  request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}`);
+export const getJob = (
+  jobId: string,
+  signal?: AbortSignal,
+  cfgOverrides?: Partial<ClientConfig>,
+): Promise<JobStatus> =>
+  request<JobStatus>(
+    `/jobs/${encodeURIComponent(jobId)}`,
+    { signal },
+    cfgOverrides,
+  );
 
-export const cancelJob = (jobId: string): Promise<JobStatus> =>
-  request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}/cancel`, {
-    method: "POST",
-  });
+export const cancelJob = (
+  jobId: string,
+  cfgOverrides?: Partial<ClientConfig>,
+): Promise<JobStatus> =>
+  request<JobStatus>(
+    `/jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" },
+    cfgOverrides,
+  );
 
-export const listRepos = (): Promise<RepoSummary[]> =>
-  request<RepoSummary[]>("/repos");
+export const listRepos = async (
+  cfgOverrides?: Partial<ClientConfig>,
+): Promise<RepoSummary[]> => {
+  const cfg = defaultConfig(cfgOverrides);
+  if (cfg.mode === "static" || cfg.mode === "hybrid") {
+    return listSeedRepos(cfg.fetchFn);
+  }
+  return request<RepoSummary[]>("/repos", undefined, cfg);
+};
 
 export const getRisk = (
   repoId: number,
   top = 50,
   compare?: "previous",
+  cfgOverrides?: Partial<ClientConfig>,
 ): Promise<RiskResponse> => {
   const qs = new URLSearchParams({ top: String(top) });
   if (compare) {
     qs.set("compare", compare);
   }
-  return request<RiskResponse>(`/repos/${repoId}/risk?${qs.toString()}`);
+  return request<RiskResponse>(
+    `/repos/${repoId}/risk?${qs.toString()}`,
+    undefined,
+    cfgOverrides,
+  );
 };
