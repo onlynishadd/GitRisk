@@ -27,6 +27,7 @@ class AnalyzeRequest(BaseModel):
     """Request payload for submitting a GitHub repository analysis job."""
 
     repo_url: str
+    force: bool = False
 
     @field_validator("repo_url")
     @classmethod
@@ -82,13 +83,16 @@ class ReasonOut(BaseModel):
 
 
 class FileRiskOut(BaseModel):
-    """Ranked file prediction with percentile band, SHAP reasons, and top functions."""
+    """Ranked file prediction with percentile band, optional size/prior rank, SHAP reasons, and top functions."""
 
     file_path: str
     rank: int
     risk_score: float
     risk_percentile: float
     risk_level: str
+    nloc: int | None = None
+    previous_percentile: float | None = None
+    previous_rank: int | None = None
     reasons: list[ReasonOut]
     functions: list[FunctionRiskOut]
 
@@ -114,6 +118,7 @@ class RiskResponse(BaseModel):
     job_id: str
     model_name: str | None = None
     trained_at: UTCDatetime | None = None
+    previous_run_at: UTCDatetime | None = None
     files: list[FileRiskOut]
 
 

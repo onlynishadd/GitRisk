@@ -1,4 +1,9 @@
-export type JobExecutionStatus = "queued" | "running" | "done" | "failed";
+export type JobExecutionStatus =
+  | "queued"
+  | "running"
+  | "done"
+  | "failed"
+  | "cancelled";
 
 export type JobStage =
   | "queued"
@@ -62,6 +67,9 @@ export interface FileRisk {
   risk_percentile: number;
   risk_level: RiskLevel;
   rank: number;
+  nloc?: number | null;
+  previous_percentile?: number | null;
+  previous_rank?: number | null;
   reasons: Reason[];
   functions: FunctionRisk[];
 }
@@ -74,5 +82,6 @@ export interface RiskResponse {
   job_id: string;
   model_name: string | null;
   trained_at: string | null;
+  previous_run_at?: string | null;
   files: FileRisk[];
 }

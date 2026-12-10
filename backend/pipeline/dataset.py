@@ -8,9 +8,10 @@ import logging
 import os
 from pathlib import Path, PurePosixPath
 import re
+import subprocess
 import sys
 import time
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -242,6 +243,8 @@ def build_dataset(
     extensions: tuple[str, ...] = (".py",),
     cache_dir: Path | None = None,
     ref: str = "HEAD",
+    cancel_check: Callable[[], bool] | None = None,
+    on_process: Callable[[subprocess.Popen[Any] | None], None] | None = None,
 ) -> pd.DataFrame:
     """Build the time-window dataset using single-pass mining and blob-cached Lizard."""
     if not cutoffs:
@@ -257,7 +260,15 @@ def build_dataset(
     cache_repo_key = repo_path.name if ref == "HEAD" else f"{repo_path.name}_{ref_sha[:12]}"
 
     mine_start = time.monotonic()
-    commits_df = build_commit_table(repo_path=repo_path, cache_dir=cache_dir, ref=ref)
+    if cancel_check is not None and cancel_check():
+        raise InterruptedError("Operation cancelled.")
+    commits_df = build_commit_table(
+        repo_path=repo_path,
+        cache_dir=cache_dir,
+        ref=ref,
+        cancel_check=cancel_check,
+        on_process=on_process,
+    )
     mine_elapsed = time.monotonic() - mine_start
 
     lizard_db_path = (
@@ -298,6 +309,8 @@ def build_dataset(
     if pending_cutoffs:
         file_latest_snapshot: dict[str, str] = {}
         for idx, cutoff_utc, _, _ in pending_cutoffs:
+            if cancel_check is not None and cancel_check():
+                raise InterruptedError("Operation cancelled.")
             snap = snapshot_commit(repo_path, cutoff_utc, ref=ref)
             blobs = list_snapshot_blobs(repo_path, snap, extensions)
             snapshot_map[idx] = (snap, blobs)
@@ -311,6 +324,8 @@ def build_dataset(
     total_misses = 0
 
     for idx, raw_cutoff in enumerate(cutoffs, start=1):
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("Operation cancelled.")
         if idx in cached_frames:
             frames.append(cached_frames[idx])
             continue

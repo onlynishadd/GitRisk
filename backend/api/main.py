@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 import json
 import logging
 import os
 from pathlib import Path
 import secrets
 import subprocess
-from typing import AsyncIterator
+from typing import AsyncIterator, Literal
 from uuid import uuid4
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query
@@ -17,7 +18,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from backend.api import services
-from backend.api.db import FileRisk, Job, Repo, get_db, init_db
+from backend.api.db import AnalysisRun, FileRisk, Job, Repo, RunFile, get_db, init_db
 from backend.api.schemas import (
     AnalyzeRequest,
     FileRiskOut,
@@ -82,20 +83,57 @@ def analyze(
     canonical_url = f"https://github.com/{owner}/{name}"
     repo = get_or_create_repo(db, canonical_url, owner, name)
 
-    active_job = db.scalar(
-        select(Job)
-        .where(Job.repo_id == repo.id, Job.status.in_(("queued", "running")))
-        .order_by(desc(Job.created_at))
-        .limit(1)
-    )
-    if active_job is not None:
-        return JobCreated(job_id=active_job.id)
+    if not req.force:
+        active_job = db.scalar(
+            select(Job)
+            .where(Job.repo_id == repo.id, Job.status.in_(("queued", "running")))
+            .order_by(desc(Job.created_at))
+            .limit(1)
+        )
+        if active_job is not None:
+            return JobCreated(job_id=active_job.id)
 
     job = Job(id=str(uuid4()), repo_id=repo.id, status="queued", stage="queued")
     db.add(job)
     db.commit()
     background.add_task(services.run_analysis, job.id)
     return JobCreated(job_id=job.id)
+
+
+@app.post("/jobs/{job_id}/cancel", response_model=JobStatus)
+def cancel_job(job_id: str, db: Session = Depends(get_db)) -> JobStatus:
+    """Cancel a queued or running job; returns 404 if unknown or 409 if already finished."""
+    job = db.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job {job_id!r} not found.")
+
+    if job.status in {"done", "failed", "cancelled"}:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job {job_id!r} cannot be cancelled because its status is {job.status!r}.",
+        )
+
+    job.cancel_requested = True
+    if job.status == "queued":
+        job.status = "cancelled"
+        job.finished_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(job)
+    services.request_job_cancel(job.id)
+
+    features = json.loads(job.model_features_json) if job.model_features_json else None
+    return JobStatus(
+        job_id=job.id,
+        repo_id=job.repo_id,
+        status=job.status,
+        stage=job.stage,
+        error=job.error,
+        model_name=job.model_name,
+        features=features,
+        trained_at=job.trained_at,
+        created_at=job.created_at,
+        finished_at=job.finished_at,
+    )
 
 
 @app.get("/jobs/{job_id}", response_model=JobStatus)
@@ -148,9 +186,10 @@ def list_repos(db: Session = Depends(get_db)) -> list[RepoSummaryOut]:
 def get_repo_risk(
     repo_id: int,
     top: int = Query(50, ge=1, le=500),
+    compare: Literal["previous"] | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> RiskResponse:
-    """Return ranked file risks, reasons, and top functions from the latest finished job."""
+    """Return ranked file risks, reasons, top functions, and optional prior-run comparison."""
     repo = db.get(Repo, repo_id)
     if repo is None:
         raise HTTPException(status_code=404, detail=f"Repository {repo_id} not found.")
@@ -174,18 +213,55 @@ def get_repo_risk(
         .limit(top)
     ).all()
 
-    files_out = [
-        FileRiskOut(
-            file_path=r.file_path,
-            rank=r.rank,
-            risk_score=r.risk_score,
-            risk_percentile=r.risk_percentile,
-            risk_level=r.risk_level,
-            reasons=[ReasonOut(**item) for item in json.loads(r.reasons_json)],
-            functions=[FunctionRiskOut(**fn) for fn in json.loads(r.functions_json)],
+    previous_run_at: datetime | None = None
+    prev_by_path: dict[str, tuple[int, float]] = {}
+    if compare == "previous":
+        runs = db.scalars(
+            select(AnalysisRun)
+            .where(AnalysisRun.repo_id == repo.id)
+            .order_by(desc(AnalysisRun.finished_at), desc(AnalysisRun.id))
+            .limit(2)
+        ).all()
+        if len(runs) >= 2:
+            prev_run = runs[1]
+            previous_run_at = prev_run.finished_at
+            prev_files = db.scalars(
+                select(RunFile).where(RunFile.run_id == prev_run.id)
+            ).all()
+            prev_by_path = {pf.file_path: (pf.rank, pf.risk_percentile) for pf in prev_files}
+        else:
+            # Fallback if a test inserted completed Job rows directly without AnalysisRun rows.
+            done_jobs = db.scalars(
+                select(Job)
+                .where(Job.repo_id == repo.id, Job.status == "done")
+                .order_by(desc(Job.finished_at), desc(Job.created_at))
+                .limit(2)
+            ).all()
+            if len(done_jobs) >= 2:
+                prev_job = done_jobs[1]
+                previous_run_at = prev_job.finished_at or prev_job.trained_at or prev_job.created_at
+                prev_files = db.scalars(
+                    select(FileRisk).where(FileRisk.job_id == prev_job.id)
+                ).all()
+                prev_by_path = {pf.file_path: (pf.rank, pf.risk_percentile) for pf in prev_files}
+
+    files_out = []
+    for r in risks:
+        prev_entry = prev_by_path.get(r.file_path) if previous_run_at is not None else None
+        files_out.append(
+            FileRiskOut(
+                file_path=r.file_path,
+                rank=r.rank,
+                risk_score=r.risk_score,
+                risk_percentile=r.risk_percentile,
+                risk_level=r.risk_level,
+                nloc=r.nloc,
+                previous_percentile=prev_entry[1] if prev_entry is not None else None,
+                previous_rank=prev_entry[0] if prev_entry is not None else None,
+                reasons=[ReasonOut(**item) for item in json.loads(r.reasons_json)],
+                functions=[FunctionRiskOut(**fn) for fn in json.loads(r.functions_json)],
+            )
         )
-        for r in risks
-    ]
 
     return RiskResponse(
         repo_id=repo.id,
@@ -195,6 +271,7 @@ def get_repo_risk(
         job_id=latest_done.id,
         model_name=latest_done.model_name,
         trained_at=latest_done.trained_at,
+        previous_run_at=previous_run_at,
         files=files_out,
     )
 

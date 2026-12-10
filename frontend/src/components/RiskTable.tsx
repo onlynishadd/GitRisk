@@ -1,15 +1,41 @@
-import { Fragment, Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  Suspense,
+  lazy,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { FileRisk, RiskLevel } from "../api/types";
 import { RESULTS_PAGE_SIZE } from "../lib/constants";
+import {
+  buildCsvExport,
+  buildMarkdownExport,
+  copyTextToClipboard,
+  triggerCsvDownload,
+} from "../lib/export";
+import { isTestFilePath, splitFilePath } from "../lib/paths";
+import {
+  computeSizeRanks,
+  formatRankMovement,
+  formatSinceDateHeader,
+  formatSizeRankDifference,
+} from "../lib/ranking";
 
 const ExpandedFileDetail = lazy(() => import("./ExpandedFileDetail"));
 
-type SortColumn = "rank" | "file_path" | "risk_percentile";
+type SortColumn = "rank" | "size_rank" | "file_path" | "risk_percentile";
 type SortDirection = "asc" | "desc";
 type LevelFilter = "all" | RiskLevel;
 
 interface RiskTableProps {
   files: FileRisk[];
+  repoSlug: string;
+  modelName: string | null;
+  trainedAt: string | null;
+  previousRunAt?: string | null;
+  onAnalyzeAgain?: () => void;
 }
 
 const LEVEL_LABELS: Record<RiskLevel, string> = {
@@ -25,25 +51,44 @@ const LEVEL_FILTER_OPTIONS: readonly { value: LevelFilter; label: string }[] = [
   { value: "low", label: "Low" },
 ];
 
-function splitFilePath(fullPath: string): { dirPrefix: string; fileName: string } {
-  const slashIdx = fullPath.lastIndexOf("/");
-  if (slashIdx === -1) {
-    return { dirPrefix: "", fileName: fullPath };
-  }
-  return {
-    dirPrefix: fullPath.slice(0, slashIdx + 1),
-    fileName: fullPath.slice(slashIdx + 1),
-  };
-}
-
-export function RiskTable({ files }: RiskTableProps) {
+export function RiskTable({
+  files,
+  repoSlug,
+  modelName,
+  trainedAt,
+  previousRunAt = null,
+  onAnalyzeAgain,
+}: RiskTableProps) {
   const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
   const [pathQuery, setPathQuery] = useState("");
+  const [hideTestFiles, setHideTestFiles] = useState(false);
   const [sortCol, setSortCol] = useState<SortColumn>("rank");
   const [sortDir, setSortDir] = useState<SortDirection>("asc");
   const [visibleLimit, setVisibleLimit] = useState(RESULTS_PAGE_SIZE);
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
+  const [copiedKind, setCopiedKind] = useState<"markdown" | "link" | null>(null);
+
   const expandedDetailRef = useRef<HTMLTableRowElement | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showCopiedNotice = (kind: "markdown" | "link"): void => {
+    setCopiedKind(kind);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKind(null);
+      copyTimerRef.current = null;
+    }, 2000);
+  };
 
   const handleSort = (column: SortColumn): void => {
     if (sortCol === column) {
@@ -54,9 +99,16 @@ export function RiskTable({ files }: RiskTableProps) {
     }
   };
 
-  const filteredSorted = useMemo(() => {
+  const sizeRanks = useMemo(() => computeSizeRanks(files), [files]);
+  const sinceHeader = useMemo(
+    () => formatSinceDateHeader(previousRunAt),
+    [previousRunAt],
+  );
+  const hasPreviousRun = sinceHeader !== null;
+
+  const baseFiltered = useMemo(() => {
     const query = pathQuery.trim().toLowerCase();
-    const filtered = files.filter((file) => {
+    return files.filter((file) => {
       if (levelFilter !== "all" && file.risk_level !== levelFilter) {
         return false;
       }
@@ -65,12 +117,27 @@ export function RiskTable({ files }: RiskTableProps) {
       }
       return true;
     });
+  }, [files, levelFilter, pathQuery]);
 
-    const sorted = [...filtered];
+  const hiddenTestCount = useMemo(
+    () => baseFiltered.filter((file) => isTestFilePath(file.file_path)).length,
+    [baseFiltered],
+  );
+
+  const filteredSorted = useMemo(() => {
+    const visible = hideTestFiles
+      ? baseFiltered.filter((file) => !isTestFilePath(file.file_path))
+      : baseFiltered;
+
+    const sorted = [...visible];
     sorted.sort((a, b) => {
       let cmp = 0;
       if (sortCol === "rank") {
         cmp = a.rank - b.rank;
+      } else if (sortCol === "size_rank") {
+        const aSize = sizeRanks.get(a.file_path) ?? Number.POSITIVE_INFINITY;
+        const bSize = sizeRanks.get(b.file_path) ?? Number.POSITIVE_INFINITY;
+        cmp = aSize - bSize;
       } else if (sortCol === "risk_percentile") {
         cmp = a.risk_percentile - b.risk_percentile;
       } else {
@@ -79,7 +146,7 @@ export function RiskTable({ files }: RiskTableProps) {
       return sortDir === "asc" ? cmp : -cmp;
     });
     return sorted;
-  }, [files, levelFilter, pathQuery, sortCol, sortDir]);
+  }, [baseFiltered, hideTestFiles, sizeRanks, sortCol, sortDir]);
 
   const visibleRows = useMemo(
     () => filteredSorted.slice(0, visibleLimit),
@@ -102,7 +169,29 @@ export function RiskTable({ files }: RiskTableProps) {
   const handleClearFilters = (): void => {
     setLevelFilter("all");
     setPathQuery("");
+    setHideTestFiles(false);
     setVisibleLimit(RESULTS_PAGE_SIZE);
+  };
+
+  const handleCopyMarkdown = async (): Promise<void> => {
+    const md = buildMarkdownExport(filteredSorted, repoSlug, modelName, trainedAt, 20);
+    const ok = await copyTextToClipboard(md);
+    if (ok) {
+      showCopiedNotice("markdown");
+    }
+  };
+
+  const handleDownloadCsv = (): void => {
+    const csv = buildCsvExport(filteredSorted, repoSlug, trainedAt);
+    const safeName = repoSlug.replace(/[^\w.-]+/g, "-");
+    triggerCsvDownload(`${safeName}-risk.csv`, csv);
+  };
+
+  const handleCopyLink = async (): Promise<void> => {
+    const ok = await copyTextToClipboard(window.location.href);
+    if (ok) {
+      showCopiedNotice("link");
+    }
   };
 
   const ariaSortFor = (column: SortColumn): "ascending" | "descending" | "none" => {
@@ -117,6 +206,42 @@ export function RiskTable({ files }: RiskTableProps) {
           Files ranked by risk{" "}
           <span className="results-count">{filteredSorted.length}</span>
         </h2>
+
+        <div className="results-actions">
+          {onAnalyzeAgain && (
+            <button
+              type="button"
+              className="text-action-btn"
+              onClick={onAnalyzeAgain}
+            >
+              Analyze again
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-action-btn"
+            onClick={() => void handleCopyLink()}
+          >
+            {copiedKind === "link" ? "Copied" : "Copy link"}
+          </button>
+          <button
+            type="button"
+            className="text-action-btn"
+            onClick={() => void handleCopyMarkdown()}
+          >
+            {copiedKind === "markdown" ? "Copied" : "Copy Markdown"}
+          </button>
+          <button
+            type="button"
+            className="text-action-btn"
+            onClick={handleDownloadCsv}
+          >
+            Download CSV
+          </button>
+          <span className="visually-hidden" aria-live="polite">
+            {copiedKind !== null ? "Copied" : ""}
+          </span>
+        </div>
       </div>
 
       <div className="results-controls">
@@ -143,6 +268,21 @@ export function RiskTable({ files }: RiskTableProps) {
             );
           })}
         </div>
+
+        <label className="hide-tests-control">
+          <input
+            type="checkbox"
+            checked={hideTestFiles}
+            onChange={(e) => {
+              setHideTestFiles(e.target.checked);
+              setVisibleLimit(RESULTS_PAGE_SIZE);
+            }}
+          />
+          <span>Hide test files</span>
+          <span className="hidden-test-count">
+            ({hideTestFiles ? hiddenTestCount : 0} hidden)
+          </span>
+        </label>
 
         <div className="path-filter-group">
           <label htmlFor="path-filter-input" className="visually-hidden">
@@ -190,6 +330,19 @@ export function RiskTable({ files }: RiskTableProps) {
                   </th>
                   <th
                     scope="col"
+                    className="col-size-rank"
+                    aria-sort={ariaSortFor("size_rank")}
+                  >
+                    <button
+                      type="button"
+                      className={`sort-btn${sortCol === "size_rank" ? " is-sorted" : ""}`}
+                      onClick={() => handleSort("size_rank")}
+                    >
+                      Size rank
+                    </button>
+                  </th>
+                  <th
+                    scope="col"
                     className="col-file"
                     aria-sort={ariaSortFor("file_path")}
                   >
@@ -217,6 +370,11 @@ export function RiskTable({ files }: RiskTableProps) {
                   <th scope="col" className="col-level">
                     Level
                   </th>
+                  {hasPreviousRun && (
+                    <th scope="col" className="col-since">
+                      {sinceHeader}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -224,6 +382,14 @@ export function RiskTable({ files }: RiskTableProps) {
                   const isExpanded = expandedPath === file.file_path;
                   const { dirPrefix, fileName } = splitFilePath(file.file_path);
                   const pct = Math.max(0, Math.min(100, file.risk_percentile));
+                  const sizeRank = sizeRanks.get(file.file_path);
+                  const sizeRankNote = formatSizeRankDifference(file.rank, sizeRank);
+                  const movementText = formatRankMovement(
+                    file.rank,
+                    file.previous_rank,
+                    file.previous_percentile,
+                    hasPreviousRun,
+                  );
 
                   return (
                     <Fragment key={file.file_path}>
@@ -236,6 +402,9 @@ export function RiskTable({ files }: RiskTableProps) {
                         }}
                       >
                         <td className="rank-cell">{file.rank}</td>
+                        <td className="size-rank-cell">
+                          {sizeRank !== undefined ? sizeRank : "\u2014"}
+                        </td>
                         <td className="file-cell">
                           <button
                             type="button"
@@ -260,13 +429,20 @@ export function RiskTable({ files }: RiskTableProps) {
                                 strokeLinejoin="round"
                               />
                             </svg>
-                            <span className="file-path-display">
-                              {dirPrefix && (
-                                <span className="file-dir">
-                                  <bdi dir="ltr">{dirPrefix}</bdi>
+                            <span className="file-path-block">
+                              <span className="file-path-display">
+                                {dirPrefix && (
+                                  <span className="file-dir">
+                                    <bdi dir="ltr">{dirPrefix}</bdi>
+                                  </span>
+                                )}
+                                <span className="file-name">{fileName}</span>
+                              </span>
+                              {sizeRankNote && (
+                                <span className="size-diff-inline">
+                                  {sizeRankNote}
                                 </span>
                               )}
-                              <span className="file-name">{fileName}</span>
                             </span>
                           </button>
                         </td>
@@ -321,12 +497,27 @@ export function RiskTable({ files }: RiskTableProps) {
                             </span>
                           </span>
                         </td>
+                        {hasPreviousRun && (
+                          <td
+                            className={`since-cell${
+                              movementText === "no change" ? " is-unchanged" : ""
+                            }`}
+                          >
+                            {movementText ?? ""}
+                          </td>
+                        )}
                       </tr>
                       {isExpanded && (
                         <tr ref={expandedDetailRef} className="detail-row">
-                          <td colSpan={4} className="detail-cell">
+                          <td
+                            colSpan={hasPreviousRun ? 6 : 5}
+                            className="detail-cell"
+                          >
                             <Suspense fallback={null}>
-                              <ExpandedFileDetail file={file} />
+                              <ExpandedFileDetail
+                                file={file}
+                                sizeRankNote={sizeRankNote}
+                              />
                             </Suspense>
                           </td>
                         </tr>

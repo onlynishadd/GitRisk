@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from typing import Iterator
 
-from sqlalchemy import DateTime, Engine, Float, ForeignKey, Integer, String, Text, create_engine
+from sqlalchemy import Boolean, DateTime, Engine, Float, ForeignKey, Integer, String, Text, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -50,6 +50,7 @@ class Job(Base):
     repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id"), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     stage: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     model_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     model_features_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -80,10 +81,41 @@ class FileRisk(Base):
     risk_percentile: Mapped[float] = mapped_column(Float, nullable=False)
     risk_level: Mapped[str] = mapped_column(String(16), nullable=False)
     rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    nloc: Mapped[int | None] = mapped_column(Integer, nullable=True)
     reasons_json: Mapped[str] = mapped_column(Text, nullable=False)
     functions_json: Mapped[str] = mapped_column(Text, nullable=False)
 
     job: Mapped[Job] = relationship(back_populates="file_risks")
+
+
+class AnalysisRun(Base):
+    """Completed analysis run recorded per repository for cross-run rank comparisons."""
+
+    __tablename__ = "analysis_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id"), nullable=False, index=True)
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.id"), unique=True, nullable=False)
+    finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    files: Mapped[list[RunFile]] = relationship(
+        back_populates="run",
+        cascade="all, delete-orphan",
+    )
+
+
+class RunFile(Base):
+    """Per-file rank and risk percentile snapshot belonging to one AnalysisRun."""
+
+    __tablename__ = "run_files"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("analysis_runs.id"), nullable=False, index=True)
+    file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
+    rank: Mapped[int] = mapped_column(Integer, nullable=False)
+    risk_percentile: Mapped[float] = mapped_column(Float, nullable=False)
+
+    run: Mapped[AnalysisRun] = relationship(back_populates="files")
 
 
 def get_database_url() -> str:
@@ -133,6 +165,62 @@ SessionLocal: sessionmaker[Session] = sessionmaker(
 )
 
 
+def _migrate_existing_schema(target_engine: Engine) -> None:
+    """Safely add additive columns and backfill analysis_runs from completed jobs without losing data."""
+    if not str(target_engine.url).startswith("sqlite"):
+        return
+
+    with target_engine.begin() as conn:
+        job_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(jobs)")).fetchall()}
+        if "cancel_requested" not in job_cols:
+            conn.execute(text("ALTER TABLE jobs ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT 0"))
+
+        risk_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_risks)")).fetchall()}
+        if "nloc" not in risk_cols:
+            conn.execute(text("ALTER TABLE file_risks ADD COLUMN nloc INTEGER"))
+
+        done_jobs = conn.execute(
+            text(
+                "SELECT j.id, j.repo_id, COALESCE(j.finished_at, j.trained_at, j.created_at) "
+                "FROM jobs j "
+                "WHERE j.status = 'done' "
+                "AND NOT EXISTS (SELECT 1 FROM analysis_runs r WHERE r.job_id = j.id)"
+            )
+        ).fetchall()
+
+        for job_id, repo_id, finished_at in done_jobs:
+            res = conn.execute(
+                text(
+                    "INSERT INTO analysis_runs (repo_id, job_id, finished_at) "
+                    "VALUES (:repo_id, :job_id, :finished_at)"
+                ),
+                {"repo_id": repo_id, "job_id": job_id, "finished_at": finished_at},
+            )
+            run_id = res.lastrowid
+            risk_rows = conn.execute(
+                text(
+                    "SELECT file_path, rank, risk_percentile FROM file_risks WHERE job_id = :job_id"
+                ),
+                {"job_id": job_id},
+            ).fetchall()
+            if risk_rows:
+                conn.execute(
+                    text(
+                        "INSERT INTO run_files (run_id, file_path, rank, risk_percentile) "
+                        "VALUES (:run_id, :file_path, :rank, :risk_percentile)"
+                    ),
+                    [
+                        {
+                            "run_id": run_id,
+                            "file_path": fp,
+                            "rank": rk,
+                            "risk_percentile": pct,
+                        }
+                        for fp, rk, pct in risk_rows
+                    ],
+                )
+
+
 def configure_database(database_url: str | None = None) -> Engine:
     """Rebind the module engine and SessionLocal to a specific URL (used by tests)."""
     global engine, SessionLocal
@@ -144,13 +232,16 @@ def configure_database(database_url: str | None = None) -> Engine:
         expire_on_commit=False,
     )
     Base.metadata.create_all(bind=engine)
+    _migrate_existing_schema(engine)
     return engine
 
 
 def init_db(target_engine: Engine | None = None) -> None:
-    """Ensure SQLite directory exists and create all database tables."""
+    """Ensure SQLite directory exists and create/migrate all database tables."""
     _ensure_sqlite_dir(get_database_url())
-    Base.metadata.create_all(bind=target_engine or engine)
+    resolved = target_engine or engine
+    Base.metadata.create_all(bind=resolved)
+    _migrate_existing_schema(resolved)
 
 
 def get_db() -> Iterator[Session]:

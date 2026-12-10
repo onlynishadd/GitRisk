@@ -360,11 +360,14 @@ def rank_repo(
             k=3,
         )
         functions = risky_functions(repo_path, snapshot, file_path, top_n=5)
+        nloc_raw = row.get("nloc") if hasattr(row, "get") else row["nloc"] if "nloc" in row else None
+        nloc_val = int(round(float(nloc_raw))) if nloc_raw is not None and pd.notna(nloc_raw) else None
         full_ranking.append(
             {
                 "rank": rank_pos,
                 "file_path": file_path,
                 "risk_score": float(probs[int(idx)]),
+                "nloc": nloc_val,
                 "reasons": [asdict(r) for r in reasons],
                 "functions": [asdict(fn) for fn in functions],
             }

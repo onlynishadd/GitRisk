@@ -16,6 +16,9 @@ import {
 interface JobProgressProps {
   job: JobStatus | null;
   error: string | null;
+  startingLabel?: string | null;
+  isCancelling?: boolean;
+  onCancel?: () => void;
   onRevealReady: (job: JobStatus) => void;
   onRetry: () => void;
 }
@@ -39,6 +42,9 @@ interface ProgressDisplayState {
 export function JobProgress({
   job,
   error,
+  startingLabel = null,
+  isCancelling = false,
+  onCancel,
   onRevealReady,
   onRetry,
 }: JobProgressProps) {
@@ -70,7 +76,8 @@ export function JobProgress({
   const revealedJobIdRef = useRef<string | null>(null);
 
   const activeStage: JobStage = job?.stage ?? "queued";
-  const isFailed = job?.status === "failed" || error !== null;
+  const isCancelled = job?.status === "cancelled";
+  const isFailed = !isCancelled && (job?.status === "failed" || error !== null);
   const isDone = job?.status === "done";
   const displayError = job?.error ?? error;
   const reducedMotion = getPrefersReducedMotion();
@@ -138,30 +145,35 @@ export function JobProgress({
       return;
     }
 
-    if (isFailed) {
+    if (isFailed || isCancelled) {
       return;
     }
 
     const tickMs = reducedMotion ? 1000 : 200;
     const intervalId = window.setInterval(updateProgressSnapshot, tickMs);
     return () => window.clearInterval(intervalId);
-  }, [activeStage, estimates, isDone, isFailed, job, onRevealReady, reducedMotion]);
+  }, [activeStage, estimates, isCancelled, isDone, isFailed, job, onRevealReady, reducedMotion]);
 
   const stageLabel = isFailed
     ? "Analysis failed"
-    : isDone
-      ? "Analysis complete"
-      : isPipelineStage(activeStage)
-        ? STAGE_LABELS[activeStage]
-        : "Queued for analysis";
+    : isCancelled
+      ? "Analysis cancelled"
+      : isDone
+        ? "Analysis complete"
+        : isPipelineStage(activeStage)
+          ? STAGE_LABELS[activeStage]
+          : (startingLabel ?? "Queued for analysis");
 
-  const timingText = isFailed
-    ? ""
-    : formatProgressTiming(
-        display.totalElapsedSec,
-        display.remainingSeconds,
-        display.totalExpectedSeconds,
-      );
+  const timingText =
+    isFailed || isCancelled
+      ? ""
+      : formatProgressTiming(
+          display.totalElapsedSec,
+          display.remainingSeconds,
+          display.totalExpectedSeconds,
+        );
+
+  const canCancel = Boolean(onCancel && job && !isDone && !isFailed && !isCancelled);
 
   const activeSegIdx =
     display.activeIndex >= 0
@@ -177,7 +189,19 @@ export function JobProgress({
         <span className="progress-stage-label" aria-live="polite">
           {stageLabel}
         </span>
-        {timingText && <span className="progress-timing">{timingText}</span>}
+        <div className="progress-meta-right">
+          {timingText && <span className="progress-timing">{timingText}</span>}
+          {canCancel && onCancel && (
+            <button
+              type="button"
+              className="cancel-btn"
+              disabled={isCancelling}
+              onClick={onCancel}
+            >
+              {isCancelling ? "Cancelling..." : "Cancel"}
+            </button>
+          )}
+        </div>
       </div>
 
       <div
@@ -198,12 +222,17 @@ export function JobProgress({
               stateClass = "seg-done";
             } else if (
               display.activeIndex === idx ||
-              (isFailed && idx === activeSegIdx)
+              ((isFailed || isCancelled) && idx === activeSegIdx)
             ) {
-              scaleX = isFailed
-                ? Math.max(0.08, display.currentStageFraction)
-                : display.currentStageFraction;
-              stateClass = isFailed ? "seg-failed" : "seg-active";
+              scaleX =
+                isFailed || isCancelled
+                  ? Math.max(0.08, display.currentStageFraction)
+                  : display.currentStageFraction;
+              stateClass = isFailed
+                ? "seg-failed"
+                : isCancelled
+                  ? "seg-cancelled"
+                  : "seg-active";
             }
 
             return (
@@ -239,6 +268,17 @@ export function JobProgress({
           </p>
           <button type="button" className="retry-btn" onClick={onRetry}>
             Try again
+          </button>
+        </div>
+      )}
+
+      {isCancelled && (
+        <div className="cancelled-panel" role="status">
+          <p className="cancelled-message">
+            Analysis cancelled. Partial clone and temporary files were removed.
+          </p>
+          <button type="button" className="retry-btn" onClick={onRetry}>
+            Start again
           </button>
         </div>
       )}

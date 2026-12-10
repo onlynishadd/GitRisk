@@ -7,7 +7,9 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
-from typing import Any
+import threading
+import time
+from typing import Any, Callable
 
 from concurrent.futures import ProcessPoolExecutor
 import pandas as pd
@@ -143,10 +145,65 @@ def _parse_numstat_z_tokens(numstat_blob: str) -> list[tuple[int, int, bool, str
     return entries
 
 
+def _run_cancellable_subprocess(
+    cmd: list[str],
+    cwd: Path,
+    cancel_check: Callable[[], bool] | None,
+    on_process: Callable[[subprocess.Popen[bytes] | None], None] | None,
+) -> tuple[int, bytes, bytes]:
+    """Run cmd via Popen and poll stdout/stderr cleanly while supporting cancellation."""
+    if cancel_check is None and on_process is None:
+        res = subprocess.run(cmd, cwd=cwd, capture_output=True, shell=False)
+        return res.returncode, res.stdout, res.stderr
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        shell=False,
+    )
+    if on_process is not None:
+        on_process(proc)
+
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    def _drain(stream: Any, target: list[bytes]) -> None:
+        if stream is not None:
+            target.append(stream.read())
+
+    t_out = threading.Thread(target=_drain, args=(proc.stdout, stdout_chunks), daemon=True)
+    t_err = threading.Thread(target=_drain, args=(proc.stderr, stderr_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    try:
+        while proc.poll() is None:
+            if cancel_check is not None and cancel_check():
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                raise InterruptedError("Operation cancelled.")
+            time.sleep(0.05)
+        t_out.join(timeout=2)
+        t_err.join(timeout=2)
+        if cancel_check is not None and cancel_check():
+            raise InterruptedError("Operation cancelled.")
+        return int(proc.returncode or 0), b"".join(stdout_chunks), b"".join(stderr_chunks)
+    finally:
+        if on_process is not None:
+            on_process(None)
+
+
 def build_commit_table(
     repo_path: Path,
     cache_dir: Path | None = None,
     ref: str = "HEAD",
+    cancel_check: Callable[[], bool] | None = None,
+    on_process: Callable[[subprocess.Popen[bytes] | None], None] | None = None,
 ) -> pd.DataFrame:
     """Mine all non-merge commits reachable from ref in one `git log` pass and optionally cache as CSV."""
     if not repo_path.is_dir():
@@ -179,20 +236,20 @@ def build_commit_table(
         ref,
     ]
     try:
-        result = subprocess.run(
-            cmd,
+        returncode, stdout_bytes, stderr_bytes = _run_cancellable_subprocess(
+            cmd=cmd,
             cwd=repo_path,
-            capture_output=True,
-            shell=False,
+            cancel_check=cancel_check,
+            on_process=on_process,
         )
     except OSError as exc:
         raise RuntimeError(f"Failed to execute git log in {repo_path}: {exc}") from exc
 
-    if result.returncode != 0:
-        stderr = result.stderr.decode("utf-8", errors="replace").strip()
-        raise RuntimeError(f"git log failed (exit {result.returncode}): {stderr}")
+    if returncode != 0:
+        stderr = stderr_bytes.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"git log failed (exit {returncode}): {stderr}")
 
-    raw_text = result.stdout.decode("utf-8", errors="replace")
+    raw_text = stdout_bytes.decode("utf-8", errors="replace")
     rows: list[dict[str, Any]] = []
     skipped_mass_commits = 0
 

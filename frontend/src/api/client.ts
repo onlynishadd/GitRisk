@@ -48,17 +48,34 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const analyzeRepo = (repo_url: string): Promise<JobCreated> =>
+export const analyzeRepo = (
+  repo_url: string,
+  force = false,
+): Promise<JobCreated> =>
   request<JobCreated>("/analyze", {
     method: "POST",
-    body: JSON.stringify({ repo_url }),
+    body: JSON.stringify(force ? { repo_url, force } : { repo_url }),
   });
 
 export const getJob = (jobId: string): Promise<JobStatus> =>
   request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}`);
 
+export const cancelJob = (jobId: string): Promise<JobStatus> =>
+  request<JobStatus>(`/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: "POST",
+  });
+
 export const listRepos = (): Promise<RepoSummary[]> =>
   request<RepoSummary[]>("/repos");
 
-export const getRisk = (repoId: number, top = 50): Promise<RiskResponse> =>
-  request<RiskResponse>(`/repos/${repoId}/risk?top=${top}`);
+export const getRisk = (
+  repoId: number,
+  top = 50,
+  compare?: "previous",
+): Promise<RiskResponse> => {
+  const qs = new URLSearchParams({ top: String(top) });
+  if (compare) {
+    qs.set("compare", compare);
+  }
+  return request<RiskResponse>(`/repos/${repoId}/risk?${qs.toString()}`);
+};

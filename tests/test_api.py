@@ -13,7 +13,7 @@ import pytest
 
 from backend.api import db as api_db
 from backend.api import services
-from backend.api.db import FileRisk, Job, Repo, configure_database, session_scope
+from backend.api.db import AnalysisRun, FileRisk, Job, Repo, RunFile, configure_database, session_scope
 from backend.api.main import app
 from backend.ml.train import FEATURES
 
@@ -618,4 +618,386 @@ def test_default_db_path_prefers_gitrisk_and_falls_back_to_legacy(
     new_db = tmp_path / "data" / "gitrisk.db"
     new_db.write_text("new", encoding="utf-8")
     assert db_mod.get_database_url() == "sqlite:///data/gitrisk.db"
+
+
+def test_risk_rows_include_optional_nloc(
+    api_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Risk endpoint exposes optional file nloc while keeping null backwards compatibility."""
+
+    def fake_run(job_id: str) -> None:
+        with session_scope() as db:
+            job = db.get(Job, job_id)
+            assert job is not None
+            job.status = "done"
+            job.stage = "done"
+            job.model_name = "psf__requests"
+            job.trained_at = datetime(2026, 12, 10, 9, 0, 0)
+            job.finished_at = datetime(2026, 12, 10, 9, 1, 0)
+            db.add_all(
+                [
+                    FileRisk(
+                        job_id=job.id,
+                        file_path="src/requests/sessions.py",
+                        risk_score=0.91,
+                        risk_percentile=100.0,
+                        risk_level="high",
+                        rank=1,
+                        nloc=420,
+                        reasons_json="[]",
+                        functions_json="[]",
+                    ),
+                    FileRisk(
+                        job_id=job.id,
+                        file_path="src/requests/hooks.py",
+                        risk_score=0.22,
+                        risk_percentile=50.0,
+                        risk_level="low",
+                        rank=2,
+                        nloc=None,
+                        reasons_json="[]",
+                        functions_json="[]",
+                    ),
+                ]
+            )
+            db.commit()
+
+    monkeypatch.setattr(services, "run_analysis", fake_run)
+    resp = api_client.post("/analyze", json={"repo_url": "https://github.com/psf/requests"})
+    assert resp.status_code == 202
+    repo_id = api_client.get("/repos").json()[0]["id"]
+
+    risk = api_client.get(f"/repos/{repo_id}/risk").json()
+    assert risk["files"][0]["nloc"] == 420
+    assert risk["files"][1]["nloc"] is None
+
+
+def test_cancel_finished_and_missing_jobs(
+    api_client: TestClient,
+) -> None:
+    """POST /jobs/{id}/cancel returns 404 for unknown jobs and 409 for terminal jobs."""
+    missing = api_client.post("/jobs/does-not-exist/cancel")
+    assert missing.status_code == 404
+
+    with session_scope() as db:
+        repo = Repo(url="https://github.com/psf/requests", owner="psf", name="requests")
+        db.add(repo)
+        db.commit()
+        db.refresh(repo)
+        for status in ("done", "failed", "cancelled"):
+            db.add(
+                Job(
+                    id=f"job-{status}",
+                    repo_id=repo.id,
+                    status=status,
+                    stage="done" if status == "done" else "cloning",
+                )
+            )
+        db.commit()
+
+    for status in ("done", "failed", "cancelled"):
+        resp = api_client.post(f"/jobs/job-{status}/cancel")
+        assert resp.status_code == 409
+
+
+def test_cancel_while_cloning_terminates_subprocess_and_cleans_clone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling while cloning terminates git clone, marks job cancelled, and removes partial clone."""
+    import io
+    import threading
+
+    db_path = tmp_path / "cancel_clone.db"
+    configure_database(f"sqlite:///{db_path}")
+
+    monkeypatch.setattr(services, "REPOS_DIR", tmp_path / "repos")
+    monkeypatch.setattr(services, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(services, "FEATURES_DIR", tmp_path / "features")
+    monkeypatch.setattr(services, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(services, "REPORTS_DIR", tmp_path / "reports")
+
+    clone_started = threading.Event()
+    terminated = threading.Event()
+
+    class SlowFakePopen:
+        def __init__(self, args, **_kwargs) -> None:
+            self.args = args
+            self.stdout = io.BytesIO(b"")
+            self.stderr = io.BytesIO(b"")
+            self.returncode = None
+            target = Path(args[-1])
+            (target / ".git").mkdir(parents=True, exist_ok=True)
+            (target / "partial.py").write_text("x = 1\n", encoding="utf-8")
+            clone_started.set()
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self) -> None:
+            terminated.set()
+            self.returncode = -15
+
+        def kill(self) -> None:
+            terminated.set()
+            self.returncode = -9
+
+        def wait(self, timeout=None) -> int:
+            return int(self.returncode or 0)
+
+    monkeypatch.setattr(services.subprocess, "Popen", SlowFakePopen)
+
+    with session_scope() as db:
+        repo = Repo(url="https://github.com/org/slowclone", owner="org", name="slowclone")
+        db.add(repo)
+        db.commit()
+        db.refresh(repo)
+        db.add(Job(id="job-cancel-clone", repo_id=repo.id, status="queued", stage="queued"))
+        db.commit()
+
+    worker = threading.Thread(target=services.run_analysis, args=("job-cancel-clone",), daemon=True)
+    worker.start()
+    assert clone_started.wait(timeout=5.0)
+
+    with TestClient(app) as client:
+        cancel_resp = client.post("/jobs/job-cancel-clone/cancel")
+        assert cancel_resp.status_code == 200
+        assert cancel_resp.json()["job_id"] == "job-cancel-clone"
+
+    worker.join(timeout=5.0)
+    assert not worker.is_alive()
+    assert terminated.is_set()
+
+    with TestClient(app) as client:
+        job_json = client.get("/jobs/job-cancel-clone").json()
+        assert job_json["status"] == "cancelled"
+        assert job_json["error"] is None
+
+    assert not (tmp_path / "repos" / "org__slowclone").exists()
+
+
+def test_cancel_while_training_leaves_no_partial_model_or_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Cancelling during training stops safely and writes no model or FileRisk/AnalysisRun rows."""
+    import threading
+
+    db_path = tmp_path / "cancel_train.db"
+    configure_database(f"sqlite:///{db_path}")
+
+    monkeypatch.setattr(services, "REPOS_DIR", tmp_path / "repos")
+    monkeypatch.setattr(services, "CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(services, "FEATURES_DIR", tmp_path / "features")
+    monkeypatch.setattr(services, "MODELS_DIR", tmp_path / "models")
+    monkeypatch.setattr(services, "REPORTS_DIR", tmp_path / "reports")
+
+    def fake_clone(url: str, dest: Path) -> Path:
+        p = dest / "org__slowtrain"
+        (p / "pkg").mkdir(parents=True, exist_ok=True)
+        (p / "pkg" / "mod.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        return p
+
+    monkeypatch.setattr(services, "_clone_or_fetch_repo", fake_clone)
+    monkeypatch.setattr(services, "count_commits", lambda _p: 200)
+    monkeypatch.setattr(
+        services,
+        "get_commit_date_range",
+        lambda _p: (datetime(2023, 1, 1, tzinfo=timezone.utc), datetime(2026, 1, 1, tzinfo=timezone.utc)),
+    )
+    monkeypatch.setattr(
+        services,
+        "make_cutoffs",
+        lambda **_kw: [datetime(2024, i, 1, tzinfo=timezone.utc) for i in range(1, 10)],
+    )
+    df = pd.DataFrame({"label": [1] * 35 + [0] * 35, "nloc": [100] * 70})
+    monkeypatch.setattr(services, "build_dataset", lambda **_kw: df)
+
+    entered_train = threading.Event()
+    proceed_train = threading.Event()
+
+    def slow_train(*, dataset_df, model_name, models_dir, cancel_check=None):
+        entered_train.set()
+        assert proceed_train.wait(timeout=5.0)
+        if cancel_check is not None and cancel_check():
+            raise services.JobCancelledError("cancelled inside training")
+        raise AssertionError("Expected cancellation inside training")
+
+    monkeypatch.setattr(services, "_train_repo_model", slow_train)
+
+    with session_scope() as db:
+        repo = Repo(url="https://github.com/org/slowtrain", owner="org", name="slowtrain")
+        db.add(repo)
+        db.commit()
+        db.refresh(repo)
+        db.add(Job(id="job-cancel-train", repo_id=repo.id, status="queued", stage="queued"))
+        db.commit()
+
+    worker = threading.Thread(target=services.run_analysis, args=("job-cancel-train",), daemon=True)
+    worker.start()
+    assert entered_train.wait(timeout=5.0)
+
+    with TestClient(app) as client:
+        cancel_resp = client.post("/jobs/job-cancel-train/cancel")
+        assert cancel_resp.status_code == 200
+    proceed_train.set()
+    worker.join(timeout=5.0)
+    assert not worker.is_alive()
+
+    with session_scope() as db:
+        job = db.get(Job, "job-cancel-train")
+        assert job is not None
+        assert job.status == "cancelled"
+        assert db.query(FileRisk).filter(FileRisk.job_id == "job-cancel-train").count() == 0
+        assert db.query(AnalysisRun).count() == 0
+        assert db.query(RunFile).count() == 0
+
+    models_dir = tmp_path / "models"
+    assert not list(models_dir.glob("*")) if models_dir.exists() else True
+
+
+def test_migration_backfill_force_analyze_and_rank_movement(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Safe SQLite migration preserves data and backfills runs; force=True + compare=previous tracks rank movement."""
+    import sqlite3
+
+    db_path = tmp_path / "legacy_upgrade.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE repos (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url VARCHAR NOT NULL UNIQUE,
+                owner VARCHAR NOT NULL,
+                name VARCHAR NOT NULL,
+                local_path VARCHAR,
+                created_at DATETIME NOT NULL
+            );
+            CREATE TABLE jobs (
+                id VARCHAR PRIMARY KEY,
+                repo_id INTEGER NOT NULL REFERENCES repos(id),
+                status VARCHAR NOT NULL,
+                stage VARCHAR NOT NULL,
+                error TEXT,
+                model_name VARCHAR,
+                model_features_json TEXT,
+                trained_at DATETIME,
+                created_at DATETIME NOT NULL,
+                finished_at DATETIME
+            );
+            CREATE TABLE file_risks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                job_id VARCHAR NOT NULL REFERENCES jobs(id),
+                file_path VARCHAR NOT NULL,
+                risk_score FLOAT NOT NULL,
+                risk_percentile FLOAT NOT NULL DEFAULT 0.0,
+                risk_level VARCHAR NOT NULL DEFAULT 'low',
+                rank INTEGER NOT NULL,
+                reasons_json TEXT NOT NULL,
+                functions_json TEXT NOT NULL
+            );
+            INSERT INTO repos (id, url, owner, name, local_path, created_at)
+            VALUES (1, 'https://github.com/psf/requests', 'psf', 'requests', NULL, '2026-12-01T10:00:00');
+            INSERT INTO jobs (id, repo_id, status, stage, model_name, trained_at, created_at, finished_at)
+            VALUES ('job-v1', 1, 'done', 'done', 'psf__requests', '2026-12-01T10:01:00', '2026-12-01T10:00:00', '2026-12-01T10:02:00');
+            INSERT INTO file_risks (job_id, file_path, risk_score, risk_percentile, risk_level, rank, reasons_json, functions_json)
+            VALUES
+              ('job-v1', 'src/requests/models.py', 0.90, 100.0, 'high', 1, '[]', '[]'),
+              ('job-v1', 'src/requests/sessions.py', 0.65, 50.0, 'low', 2, '[]', '[]');
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    configure_database(f"sqlite:///{db_path}")
+
+    with session_scope() as db:
+        assert db.query(Repo).count() == 1
+        assert db.query(FileRisk).count() == 2
+        runs = db.query(AnalysisRun).all()
+        assert len(runs) == 1
+        assert runs[0].job_id == "job-v1"
+        run_files = db.query(RunFile).filter(RunFile.run_id == runs[0].id).all()
+        assert {rf.file_path: rf.rank for rf in run_files} == {
+            "src/requests/models.py": 1,
+            "src/requests/sessions.py": 2,
+        }
+
+    def fake_second_run(job_id: str) -> None:
+        with session_scope() as db:
+            job = db.get(Job, job_id)
+            assert job is not None
+            job.status = "done"
+            job.stage = "done"
+            job.model_name = "psf__requests"
+            job.trained_at = datetime(2026, 12, 10, 12, 0, 0)
+            services._store_file_risks(
+                db,
+                job,
+                [
+                    {
+                        "file_path": "src/requests/sessions.py",
+                        "risk_score": 0.92,
+                        "risk_percentile": 100.0,
+                        "risk_level": "high",
+                        "rank": 1,
+                        "nloc": 350,
+                        "reasons": [],
+                        "functions": [],
+                    },
+                    {
+                        "file_path": "src/requests/new_module.py",
+                        "risk_score": 0.70,
+                        "risk_percentile": 66.7,
+                        "risk_level": "low",
+                        "rank": 2,
+                        "nloc": 90,
+                        "reasons": [],
+                        "functions": [],
+                    },
+                    {
+                        "file_path": "src/requests/models.py",
+                        "risk_score": 0.40,
+                        "risk_percentile": 33.3,
+                        "risk_level": "low",
+                        "rank": 3,
+                        "nloc": 600,
+                        "reasons": [],
+                        "functions": [],
+                    },
+                ],
+                finished_at=datetime(2026, 12, 10, 12, 5, 0),
+            )
+
+    monkeypatch.setattr(services, "run_analysis", fake_second_run)
+
+    with TestClient(app) as client:
+        # Plain analyze without force returns existing done job? No, POST /analyze creates new job when no active job exists,
+        # and with force=True always creates a new job distinct from previous runs.
+        res = client.post(
+            "/analyze",
+            json={"repo_url": "https://github.com/psf/requests", "force": True},
+        )
+        assert res.status_code == 202
+        new_job_id = res.json()["job_id"]
+        assert new_job_id != "job-v1"
+
+        plain_risk = client.get("/repos/1/risk").json()
+        assert plain_risk["previous_run_at"] is None
+        assert plain_risk["files"][0]["previous_rank"] is None
+
+        compared = client.get("/repos/1/risk?compare=previous").json()
+        assert compared["previous_run_at"] == "2026-12-01T10:02:00Z"
+        by_path = {item["file_path"]: item for item in compared["files"]}
+        assert by_path["src/requests/sessions.py"]["previous_rank"] == 2
+        assert by_path["src/requests/sessions.py"]["previous_percentile"] == pytest.approx(50.0)
+        assert by_path["src/requests/models.py"]["previous_rank"] == 1
+        assert by_path["src/requests/new_module.py"]["previous_rank"] is None
+        assert by_path["src/requests/new_module.py"]["previous_percentile"] is None
+
 

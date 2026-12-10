@@ -2,23 +2,28 @@ import type { FileRisk } from "../api/types";
 
 interface ExpandedFileDetailProps {
   file: FileRisk;
+  sizeRankNote?: string | null;
 }
 
 const MAX_FUNCTIONS_SHOWN = 8;
 
-export default function ExpandedFileDetail({ file }: ExpandedFileDetailProps) {
+export default function ExpandedFileDetail({
+  file,
+  sizeRankNote = null,
+}: ExpandedFileDetailProps) {
   const hasReasons = file.reasons.length > 0;
   const sortedFunctions = [...file.functions].sort((a, b) => b.ccn - a.ccn);
   const shownFunctions = sortedFunctions.slice(0, MAX_FUNCTIONS_SHOWN);
   const extraFunctionCount = sortedFunctions.length - shownFunctions.length;
   const hasFunctions = shownFunctions.length > 0;
 
-  if (!hasReasons && !hasFunctions) {
+  if (!sizeRankNote && !hasReasons && !hasFunctions) {
     return null;
   }
 
   return (
     <div className={`expanded-detail expanded-detail-${file.risk_level}`}>
+      {sizeRankNote && <p className="size-rank-note">{sizeRankNote}</p>}
       {hasReasons && (
         <div className="detail-group">
           <h3 className="detail-heading">Why this file ranks here</h3>

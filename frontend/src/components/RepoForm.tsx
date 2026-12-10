@@ -1,6 +1,7 @@
 import { type FormEvent, Suspense, lazy, useMemo, useState } from "react";
 import type { RepoSummary } from "../api/types";
-import { INITIAL_SAVED_REPOS, REPO_URL_PATTERN } from "../lib/constants";
+import { INITIAL_SAVED_REPOS } from "../lib/constants";
+import { parseGitHubRepoUrl } from "../lib/paths";
 
 const AllReposList = lazy(() => import("./AllReposList"));
 
@@ -30,8 +31,8 @@ export function RepoForm({
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
-    const trimmed = urlInput.trim();
-    if (!REPO_URL_PATTERN.test(trimmed)) {
+    const parsed = parseGitHubRepoUrl(urlInput);
+    if (!parsed) {
       onValidationFail();
       setValidationError(
         "Enter a valid GitHub repository URL like https://github.com/owner/repo",
@@ -39,7 +40,7 @@ export function RepoForm({
       return;
     }
     setValidationError(null);
-    onAnalyze(trimmed);
+    onAnalyze(parsed.canonicalUrl);
   };
 
   const finishedRepos = useMemo(() => {

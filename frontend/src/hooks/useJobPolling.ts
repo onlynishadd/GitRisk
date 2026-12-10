@@ -51,7 +51,11 @@ export function useJobPolling(jobId: string | null): {
           return;
         }
         setState({ targetJobId: jobId, job: next, error: null });
-        if (next.status === "done" || next.status === "failed") {
+        if (
+          next.status === "done" ||
+          next.status === "failed" ||
+          next.status === "cancelled"
+        ) {
           if (timerId !== undefined) {
             window.clearInterval(timerId);
           }
