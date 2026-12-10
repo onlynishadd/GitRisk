@@ -26,6 +26,8 @@ UTCDatetime = Annotated[
 class AnalyzeRequest(BaseModel):
     """Request payload for submitting a GitHub repository analysis job."""
 
+    model_config = ConfigDict(extra="forbid")
+
     repo_url: str
     force: bool = False
 
@@ -40,6 +42,7 @@ class JobCreated(BaseModel):
     """Response returned when a repository analysis job is queued."""
 
     job_id: str
+    queue_position: int | None = None
 
 
 class JobStatus(BaseModel):
@@ -57,6 +60,7 @@ class JobStatus(BaseModel):
     trained_at: UTCDatetime | None = None
     created_at: UTCDatetime
     finished_at: UTCDatetime | None = None
+    queue_position: int | None = None
 
 
 class FunctionRiskOut(BaseModel):

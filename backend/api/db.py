@@ -51,6 +51,7 @@ class Job(Base):
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     stage: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    server_instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     model_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
     model_features_json: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -174,6 +175,8 @@ def _migrate_existing_schema(target_engine: Engine) -> None:
         job_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(jobs)")).fetchall()}
         if "cancel_requested" not in job_cols:
             conn.execute(text("ALTER TABLE jobs ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT 0"))
+        if "server_instance_id" not in job_cols:
+            conn.execute(text("ALTER TABLE jobs ADD COLUMN server_instance_id VARCHAR(64)"))
 
         risk_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_risks)")).fetchall()}
         if "nloc" not in risk_cols:

@@ -5,6 +5,7 @@ import {
   SERVER_RESTARTED_MESSAGE,
   SERVER_UNREACHABLE_MESSAGE,
 } from "../hooks/useJobPolling";
+import { formatQueuedMessage } from "../lib/errors";
 import {
   PIPELINE_STAGES,
   type PipelineStage,
@@ -178,7 +179,7 @@ export function JobProgress({
         ? "Analysis complete"
         : isPipelineStage(activeStage)
           ? STAGE_LABELS[activeStage]
-          : (startingLabel ?? "Queued for analysis");
+          : (startingLabel ?? formatQueuedMessage(job?.queue_position));
 
   const timingText =
     isFailed || isCancelled

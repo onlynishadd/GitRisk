@@ -10,11 +10,23 @@ import stat
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
+import urllib.error
+import urllib.request
 
 import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+
+from backend.api.config import (
+    get_clone_timeout_s,
+    get_job_timeout_s,
+    get_max_concurrent_jobs,
+    get_max_data_gb,
+    get_max_repo_mb,
+    is_public_mode,
+    should_delete_clone_after_job,
+)
 
 from backend.api.db import AnalysisRun, FileRisk, Job, Repo, RunFile, session_scope
 from backend.ml.explain import rank_repo
@@ -44,10 +56,15 @@ MIN_REPO_COMMITS: int = 100
 MAX_STORED_FILES: int = 100
 MIN_DECREASE_SHAP_ABS: float = 0.05
 
-# Execution limits.
+# Execution limits (defaults preserved for non-public mode & test monkeypatching).
 CLONE_TIMEOUT_S: int = 600
 JOB_TIMEOUT_S: int = 1500
 MAX_REPO_MB: int = 800
+GITHUB_META_TTL_S: int = 3600
+
+_DEFAULT_CLONE_TIMEOUT_S: int = 600
+_DEFAULT_JOB_TIMEOUT_S: int = 1500
+_DEFAULT_MAX_REPO_MB: int = 800
 
 REPOS_DIR: Path = Path("data/repos")
 CACHE_DIR: Path = Path("data/features/cache")
@@ -55,12 +72,17 @@ FEATURES_DIR: Path = Path("data/features")
 MODELS_DIR: Path = Path("data/models")
 REPORTS_DIR: Path = Path("data/reports")
 
-_slots = threading.Semaphore(2)
+_slots_cond = threading.Condition()
+_running_workers: int = 0
 _cancel_lock = threading.Lock()
 _active_cancels: dict[str, threading.Event] = {}
 _active_procs: dict[str, set[subprocess.Popen[Any]]] = {}
 _job_local = threading.local()
 _ORIG_SUBPROCESS_RUN = subprocess.run
+
+_meta_lock = threading.Lock()
+_github_meta_cache: dict[tuple[str, str], tuple[float, int, int | None]] = {}
+_meta_clock: Callable[[], float] = time.monotonic
 
 
 class UserFacingError(Exception):
@@ -69,6 +91,161 @@ class UserFacingError(Exception):
 
 class JobCancelledError(Exception):
     """Raised when an active analysis job is cancelled by the user."""
+
+
+class GitHubRepoNotFoundError(Exception):
+    """Raised when GitHub reports a repository does not exist or is private."""
+
+
+class GitHubRepoTooLargeError(Exception):
+    """Raised when a repository exceeds the configured maximum size in MB."""
+
+
+def _effective_clone_timeout() -> int:
+    if CLONE_TIMEOUT_S != _DEFAULT_CLONE_TIMEOUT_S:
+        return CLONE_TIMEOUT_S
+    return get_clone_timeout_s()
+
+
+def _effective_job_timeout() -> int:
+    if JOB_TIMEOUT_S != _DEFAULT_JOB_TIMEOUT_S:
+        return JOB_TIMEOUT_S
+    return get_job_timeout_s()
+
+
+def _effective_max_repo_mb() -> int:
+    if MAX_REPO_MB != _DEFAULT_MAX_REPO_MB:
+        return MAX_REPO_MB
+    return get_max_repo_mb()
+
+
+def set_meta_clock(clock: Callable[[], float] | None) -> None:
+    """Replace monotonic clock used by the GitHub size pre-check cache (tests)."""
+    global _meta_clock
+    with _meta_lock:
+        _meta_clock = clock or time.monotonic
+
+
+def reset_github_meta_cache() -> None:
+    """Clear the cached GitHub API repository size entries."""
+    with _meta_lock:
+        _github_meta_cache.clear()
+
+
+def _fetch_github_repo_metadata(owner: str, name: str) -> tuple[int, int | None] | None:
+    """Fetch (http_status, size_kb) from GitHub REST API, returning None on transient failures."""
+    url = f"https://api.github.com/repos/{owner}/{name}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "GitRisk",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            status = int(getattr(resp, "status", 200))
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+            raw_size = payload.get("size") if isinstance(payload, dict) else None
+            size_kb = int(raw_size) if raw_size is not None else None
+            return status, size_kb
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return 404, None
+        logger.debug("GitHub API returned HTTP %s for %s/%s; skipping pre-check.", exc.code, owner, name)
+        return None
+    except Exception as exc:
+        logger.debug("GitHub API pre-check failed for %s/%s (%s); skipping pre-check.", owner, name, exc)
+        return None
+
+
+def precheck_github_repo_size(owner: str, name: str, max_repo_mb: int | None = None) -> None:
+    """Check GitHub API repo size (1h cached) and reject missing/private or oversized repos."""
+    cap_mb = max_repo_mb if max_repo_mb is not None else _effective_max_repo_mb()
+    key = (owner.lower(), name.lower())
+    now = _meta_clock()
+    with _meta_lock:
+        cached = _github_meta_cache.get(key)
+        if cached is not None and (now - cached[0]) < GITHUB_META_TTL_S:
+            status, size_kb = cached[1], cached[2]
+        else:
+            cached = None
+
+    if cached is None:
+        fetched = _fetch_github_repo_metadata(owner, name)
+        if fetched is None:
+            return
+        status, size_kb = fetched
+        with _meta_lock:
+            _github_meta_cache[key] = (_meta_clock(), status, size_kb)
+
+    if status == 404:
+        raise GitHubRepoNotFoundError("Repository not found or not public")
+    if size_kb is not None and (size_kb * 1024) > (cap_mb * 1024 * 1024):
+        raise GitHubRepoTooLargeError(f"Repository is larger than {cap_mb} MB")
+
+
+def get_data_dir() -> Path:
+    """Return root data directory containing repos, cache, features, models, and SQLite DB."""
+    return REPOS_DIR.parent
+
+
+def data_dir_exceeds_limit(data_dir: Path | None = None, max_gb: float | None = None) -> bool:
+    """Return True when total disk usage under data_dir exceeds the configured GB cap."""
+    target = data_dir or get_data_dir()
+    if not target.is_dir():
+        return False
+    cap_gb = max_gb if max_gb is not None else get_max_data_gb()
+    return _directory_size_bytes(target) >= int(cap_gb * 1024 * 1024 * 1024)
+
+
+def purge_stale_clones(
+    repos_dir: Path | None = None,
+    max_age_hours: float = 6.0,
+    now_epoch: float | None = None,
+) -> int:
+    """Remove cloned repository directories older than max_age_hours; return removed count."""
+    target_root = repos_dir or REPOS_DIR
+    if not target_root.is_dir():
+        return 0
+    cutoff = (now_epoch if now_epoch is not None else time.time()) - (max_age_hours * 3600.0)
+    removed = 0
+    for child in target_root.iterdir():
+        if not child.is_dir():
+            continue
+        try:
+            if child.stat().st_mtime < cutoff:
+                _remove_tree(child)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def _acquire_worker_slot(cancel_event: threading.Event) -> None:
+    """Block until a worker slot is available or cancellation is requested."""
+    global _running_workers
+    with _slots_cond:
+        while _running_workers >= get_max_concurrent_jobs():
+            if cancel_event.is_set():
+                raise JobCancelledError("Analysis cancelled while queued.")
+            _slots_cond.wait(timeout=0.1)
+        _running_workers += 1
+
+
+def _release_worker_slot() -> None:
+    """Release an active worker slot and wake waiting jobs."""
+    global _running_workers
+    with _slots_cond:
+        _running_workers = max(0, _running_workers - 1)
+        _slots_cond.notify_all()
+
+
+def get_running_worker_count() -> int:
+    """Return count of jobs currently inside active worker execution."""
+    with _slots_cond:
+        return _running_workers
 
 
 def _register_cancel_event(job_id: str) -> threading.Event:
@@ -103,6 +280,9 @@ def request_job_cancel(job_id: str) -> None:
         ev = _active_cancels.setdefault(job_id, threading.Event())
         ev.set()
         procs = list(_active_procs.get(job_id, ()))
+
+    with _slots_cond:
+        _slots_cond.notify_all()
 
     for proc in procs:
         if proc.poll() is None:
@@ -163,7 +343,24 @@ def _remove_tree(path: Path | None) -> None:
 
 def _directory_size_bytes(path: Path) -> int:
     """Return total byte size of all regular files inside path."""
+    if not path.is_dir():
+        return 0
     return sum(p.stat().st_size for p in path.rglob("*") if p.is_file())
+
+
+def _is_private_or_missing_git_error(stderr: str) -> bool:
+    """Return True when git clone stderr indicates a missing or non-public repository."""
+    lower = stderr.lower()
+    patterns = (
+        "repository not found",
+        "could not read username",
+        "authentication failed",
+        "terminal prompts disabled",
+        "does not appear to be a git repository",
+        "requested url returned error: 403",
+        "requested url returned error: 404",
+    )
+    return any(p in lower for p in patterns)
 
 
 def _cleanup_failed_artifacts(
@@ -194,8 +391,8 @@ def _cleanup_failed_artifacts(
 
 
 def _check_job_timeout(start_monotonic: float) -> None:
-    """Raise UserFacingError if elapsed job runtime exceeds JOB_TIMEOUT_S."""
-    if (time.monotonic() - start_monotonic) > JOB_TIMEOUT_S:
+    """Raise UserFacingError if elapsed job runtime exceeds configured JOB_TIMEOUT_S."""
+    if (time.monotonic() - start_monotonic) > _effective_job_timeout():
         raise UserFacingError("Analysis took too long.")
 
 
@@ -213,11 +410,13 @@ def _clone_or_fetch_repo(
         cwd: Path | None = target
     else:
         dest_dir.mkdir(parents=True, exist_ok=True)
-        args = ["git", "clone", canonical_url, str(target)]
+        args = ["git", "-c", "credential.helper=", "clone", "--", canonical_url, str(target)]
         cwd = None
 
     job_id: str | None = getattr(_job_local, "job_id", None)
     cancel_event: threading.Event | None = getattr(_job_local, "cancel_event", None)
+    clone_timeout = _effective_clone_timeout()
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
 
     # Preserve compatibility when tests monkeypatch services.subprocess.run directly.
     if subprocess.run is not _ORIG_SUBPROCESS_RUN:
@@ -225,23 +424,27 @@ def _clone_or_fetch_repo(
             result = subprocess.run(
                 args,
                 cwd=cwd,
+                env=git_env,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 shell=False,
-                timeout=CLONE_TIMEOUT_S,
+                timeout=clone_timeout,
             )
         except subprocess.TimeoutExpired as exc:
             raise UserFacingError("Cloning took too long.") from exc
         if result.returncode != 0:
             stderr = result.stderr.strip() or "(no stderr)"
+            if _is_private_or_missing_git_error(stderr):
+                raise UserFacingError("Repository not found or not public")
             raise RuntimeError(f"{' '.join(args)} failed (exit {result.returncode}): {stderr}")
         return target
 
     proc = subprocess.Popen(
         args,
         cwd=cwd,
+        env=git_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         shell=False,
@@ -261,7 +464,7 @@ def _clone_or_fetch_repo(
     t_out.start()
     t_err.start()
 
-    clone_deadline = time.time() + CLONE_TIMEOUT_S
+    clone_deadline = time.time() + clone_timeout
     try:
         while proc.poll() is None:
             if cancel_event is not None and cancel_event.is_set():
@@ -292,6 +495,8 @@ def _clone_or_fetch_repo(
 
     if proc.returncode != 0:
         stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip() or "(no stderr)"
+        if _is_private_or_missing_git_error(stderr):
+            raise UserFacingError("Repository not found or not public")
         raise RuntimeError(f"{' '.join(args)} failed (exit {proc.returncode}): {stderr}")
 
     return target
@@ -453,184 +658,212 @@ def _store_file_risks(
 def run_analysis(job_id: str) -> None:
     """Execute ingest -> dataset -> train -> rank for job_id in a fresh DB session."""
     cancel_event = _register_cancel_event(job_id)
+    slot_acquired = False
     try:
-        with _slots:
+        try:
+            _acquire_worker_slot(cancel_event)
+            slot_acquired = True
+        except JobCancelledError:
             with session_scope() as db:
-                job = db.get(Job, job_id)
-                if job is None:
-                    logger.warning("run_analysis invoked with unknown job_id=%s", job_id)
-                    return
-                repo = db.get(Repo, job.repo_id)
-                if repo is None:
-                    fail_job(db, job, "Repository record not found.")
-                    return
+                job_rec = db.get(Job, job_id)
+                if job_rec is not None:
+                    job_rec.status = "cancelled"
+                    job_rec.error = None
+                    job_rec.finished_at = datetime.now(timezone.utc)
+                    db.commit()
+            return
 
-                has_prior_done = (
-                    db.scalar(
-                        select(Job.id)
-                        .where(Job.repo_id == repo.id, Job.status == "done", Job.id != job.id)
-                        .limit(1)
-                    )
-                    is not None
+        with session_scope() as db:
+            job = db.get(Job, job_id)
+            if job is None:
+                logger.warning("run_analysis invoked with unknown job_id=%s", job_id)
+                return
+            repo = db.get(Repo, job.repo_id)
+            if repo is None:
+                fail_job(db, job, "Repository record not found.")
+                return
+
+            has_prior_done = (
+                db.scalar(
+                    select(Job.id)
+                    .where(Job.repo_id == repo.id, Job.status == "done", Job.id != job.id)
+                    .limit(1)
                 )
-                started_at = time.monotonic()
-                repo_path: Path | None = REPOS_DIR / f"{repo.owner}__{repo.name}"
-                _job_local.job_id = job_id
-                _job_local.cancel_event = cancel_event
-                try:
-                    _raise_if_cancelled(db, job, cancel_event)
+                is not None
+            )
+            started_at = time.monotonic()
+            repo_path: Path | None = REPOS_DIR / f"{repo.owner}__{repo.name}"
+            _job_local.job_id = job_id
+            _job_local.cancel_event = cancel_event
+            try:
+                _raise_if_cancelled(db, job, cancel_event)
 
-                    # 1. Clone or fetch updates inside the existing clone directory.
-                    set_stage(db, job, "running", "cloning")
-                    repo_path = _clone_or_fetch_repo(repo.url, REPOS_DIR)
-                    _raise_if_cancelled(db, job, cancel_event)
+                # 1. Clone or fetch updates inside the existing clone directory.
+                set_stage(db, job, "running", "cloning")
+                repo_path = _clone_or_fetch_repo(repo.url, REPOS_DIR)
+                _raise_if_cancelled(db, job, cancel_event)
 
-                    size_bytes = _directory_size_bytes(repo_path)
-                    if size_bytes > MAX_REPO_MB * 1024 * 1024:
-                        _remove_tree(repo_path)
-                        raise UserFacingError("Repository is too large for this demo.")
-                    repo.local_path = str(repo_path)
-                    db.commit()
+                size_bytes = _directory_size_bytes(repo_path)
+                max_repo_mb = _effective_max_repo_mb()
+                if size_bytes > max_repo_mb * 1024 * 1024:
+                    _remove_tree(repo_path)
+                    msg = (
+                        f"Repository is larger than {max_repo_mb} MB"
+                        if is_public_mode()
+                        else "Repository is too large for this demo."
+                    )
+                    raise UserFacingError(msg)
+                repo.local_path = str(repo_path)
+                db.commit()
 
-                    # 2. Enforce commit-count and date-range history bounds before building dataset.
-                    _check_job_timeout(started_at)
-                    _raise_if_cancelled(db, job, cancel_event)
-                    set_stage(db, job, "running", "checking_history")
-                    n_commits = count_commits(repo_path)
-                    if n_commits > MAX_REPO_COMMITS:
-                        raise UserFacingError(
-                            f"Repository has {n_commits} commits (maximum supported is {MAX_REPO_COMMITS})."
+                # 2. Enforce commit-count and date-range history bounds before building dataset.
+                _check_job_timeout(started_at)
+                _raise_if_cancelled(db, job, cancel_event)
+                set_stage(db, job, "running", "checking_history")
+                n_commits = count_commits(repo_path)
+                if n_commits > MAX_REPO_COMMITS:
+                    raise UserFacingError(
+                        f"Repository has {n_commits} commits (maximum supported is {MAX_REPO_COMMITS})."
+                    )
+                if n_commits < MIN_REPO_COMMITS:
+                    raise UserFacingError(
+                        f"not enough history: repository has {n_commits} commits (minimum {MIN_REPO_COMMITS} required)."
+                    )
+
+                first_date, last_date = get_commit_date_range(repo_path)
+                cutoffs = make_cutoffs(
+                    first_date=first_date,
+                    last_date=last_date,
+                    lookback_days=LOOKBACK,
+                    window_days=WINDOW,
+                    step_days=STEP,
+                )
+                if len(cutoffs) < MIN_CUTOFFS:
+                    raise UserFacingError(
+                        f"not enough history: only {len(cutoffs)} cutoffs available (minimum {MIN_CUTOFFS} required)."
+                    )
+
+                _check_job_timeout(started_at)
+                _raise_if_cancelled(db, job, cancel_event)
+
+                # 3. Build sliding-window dataset (LOOKBACK=180, WINDOW=90, STEP=90).
+                set_stage(db, job, "running", "building_dataset")
+                dataset_df = build_dataset(
+                    repo_path=repo_path,
+                    cutoffs=cutoffs,
+                    lookback_days=LOOKBACK,
+                    window_days=WINDOW,
+                    cache_dir=CACHE_DIR,
+                    cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
+                    on_process=lambda proc: _register_job_proc(job_id, proc),
+                )
+                _raise_if_cancelled(db, job, cancel_event)
+
+                # 4. Require minimum positive defect labels before training.
+                n_positives = int(dataset_df["label"].sum()) if not dataset_df.empty else 0
+                if n_positives < MIN_POSITIVE_ROWS or dataset_df["label"].nunique() < 2:
+                    raise UserFacingError(
+                        f"not enough history: only {n_positives} positive bug-fix rows (minimum {MIN_POSITIVE_ROWS} required)."
+                    )
+
+                _check_job_timeout(started_at)
+                _raise_if_cancelled(db, job, cancel_event)
+
+                # 5. Train per-repo xgboost_small without file_age_days and record metadata.
+                set_stage(db, job, "running", "training")
+                model_name = f"{repo.owner}__{repo.name}"
+                active_features, trained_at = _train_repo_model(
+                    dataset_df=dataset_df,
+                    model_name=model_name,
+                    models_dir=MODELS_DIR,
+                    cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
+                )
+                _raise_if_cancelled(db, job, cancel_event)
+
+                if (repo_path / ".git").is_dir():
+                    from backend.pipeline.ingest import run_git
+                    from backend.pipeline.pr_risk import train_jit_model_at_base
+
+                    try:
+                        head_sha = run_git(["rev-parse", "--verify", "HEAD"], cwd=repo_path)
+                        train_jit_model_at_base(
+                            repo_path=repo_path,
+                            base_sha=head_sha,
+                            model_name=model_name,
+                            models_dir=MODELS_DIR,
+                            cache_dir=CACHE_DIR,
+                            dataset_df=dataset_df,
                         )
-                    if n_commits < MIN_REPO_COMMITS:
-                        raise UserFacingError(
-                            f"not enough history: repository has {n_commits} commits (minimum {MIN_REPO_COMMITS} required)."
-                        )
+                    except Exception as exc:
+                        logger.warning("Skipping optional JIT model training for %s: %s", model_name, exc)
 
-                    first_date, last_date = get_commit_date_range(repo_path)
-                    cutoffs = make_cutoffs(
-                        first_date=first_date,
-                        last_date=last_date,
-                        lookback_days=LOOKBACK,
-                        window_days=WINDOW,
-                        step_days=STEP,
-                    )
-                    if len(cutoffs) < MIN_CUTOFFS:
-                        raise UserFacingError(
-                            f"not enough history: only {len(cutoffs)} cutoffs available (minimum {MIN_CUTOFFS} required)."
-                        )
+                _raise_if_cancelled(db, job, cancel_event)
+                job.model_name = model_name
+                job.model_features_json = json.dumps(active_features)
+                job.trained_at = trained_at
+                db.commit()
 
-                    _check_job_timeout(started_at)
-                    _raise_if_cancelled(db, job, cancel_event)
+                _check_job_timeout(started_at)
+                _raise_if_cancelled(db, job, cancel_event)
 
-                    # 3. Build sliding-window dataset (LOOKBACK=180, WINDOW=90, STEP=90).
-                    set_stage(db, job, "running", "building_dataset")
-                    dataset_df = build_dataset(
-                        repo_path=repo_path,
-                        cutoffs=cutoffs,
-                        lookback_days=LOOKBACK,
-                        window_days=WINDOW,
-                        cache_dir=CACHE_DIR,
-                        cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
-                        on_process=lambda proc: _register_job_proc(job_id, proc),
-                    )
-                    _raise_if_cancelled(db, job, cancel_event)
-
-                    # 4. Require minimum positive defect labels before training.
-                    n_positives = int(dataset_df["label"].sum()) if not dataset_df.empty else 0
-                    if n_positives < MIN_POSITIVE_ROWS or dataset_df["label"].nunique() < 2:
-                        raise UserFacingError(
-                            f"not enough history: only {n_positives} positive bug-fix rows (minimum {MIN_POSITIVE_ROWS} required)."
-                        )
-
-                    _check_job_timeout(started_at)
-                    _raise_if_cancelled(db, job, cancel_event)
-
-                    # 5. Train per-repo xgboost_small without file_age_days and record metadata.
-                    set_stage(db, job, "running", "training")
-                    model_name = f"{repo.owner}__{repo.name}"
-                    active_features, trained_at = _train_repo_model(
-                        dataset_df=dataset_df,
-                        model_name=model_name,
-                        models_dir=MODELS_DIR,
-                        cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
-                    )
-                    _raise_if_cancelled(db, job, cancel_event)
-
-                    if (repo_path / ".git").is_dir():
-                        from backend.pipeline.ingest import run_git
-                        from backend.pipeline.pr_risk import train_jit_model_at_base
-
-                        try:
-                            head_sha = run_git(["rev-parse", "--verify", "HEAD"], cwd=repo_path)
-                            train_jit_model_at_base(
-                                repo_path=repo_path,
-                                base_sha=head_sha,
-                                model_name=model_name,
-                                models_dir=MODELS_DIR,
-                                cache_dir=CACHE_DIR,
-                                dataset_df=dataset_df,
-                            )
-                        except Exception as exc:
-                            logger.warning("Skipping optional JIT model training for %s: %s", model_name, exc)
-
-                    _raise_if_cancelled(db, job, cancel_event)
-                    job.model_name = model_name
-                    job.model_features_json = json.dumps(active_features)
-                    job.trained_at = trained_at
-                    db.commit()
-
-                    _check_job_timeout(started_at)
-                    _raise_if_cancelled(db, job, cancel_event)
-
-                    # 6. Rank repository files at current time and persist top 100 + run snapshot.
-                    set_stage(db, job, "running", "ranking")
-                    all_ranked = rank_repo(
-                        repo_path=repo_path,
-                        name=model_name,
-                        cutoff=None,
-                        top_n=100_000,
-                        models_dir=MODELS_DIR,
-                        reports_dir=REPORTS_DIR,
-                    )
-                    _raise_if_cancelled(db, job, cancel_event)
-                    finished_at = datetime.now(timezone.utc)
-                    _store_file_risks(
-                        db,
-                        job,
-                        all_ranked,
-                        finished_at=finished_at,
-                        cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
-                    )
-                except (JobCancelledError, InterruptedError):
-                    db.rollback()
-                    job_rec = db.get(Job, job_id)
+                # 6. Rank repository files at current time and persist top 100 + run snapshot.
+                set_stage(db, job, "running", "ranking")
+                all_ranked = rank_repo(
+                    repo_path=repo_path,
+                    name=model_name,
+                    cutoff=None,
+                    top_n=100_000,
+                    models_dir=MODELS_DIR,
+                    reports_dir=REPORTS_DIR,
+                )
+                _raise_if_cancelled(db, job, cancel_event)
+                finished_at = datetime.now(timezone.utc)
+                _store_file_risks(
+                    db,
+                    job,
+                    all_ranked,
+                    finished_at=finished_at,
+                    cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
+                )
+            except (JobCancelledError, InterruptedError):
+                db.rollback()
+                job_rec = db.get(Job, job_id)
+                repo_rec = db.get(Repo, job.repo_id)
+                if job_rec is not None:
+                    db.query(FileRisk).filter(FileRisk.job_id == job_rec.id).delete()
+                    job_rec.status = "cancelled"
+                    job_rec.error = None
+                    job_rec.finished_at = datetime.now(timezone.utc)
+                if repo_rec is not None and not has_prior_done:
+                    _cleanup_failed_artifacts(repo_rec, repo_path, remove_models=True)
+                db.commit()
+            except UserFacingError as exc:
+                db.rollback()
+                job_rec = db.get(Job, job_id)
+                repo_rec = db.get(Repo, job.repo_id)
+                if repo_rec is not None and not has_prior_done:
+                    _cleanup_failed_artifacts(repo_rec, repo_path)
+                if job_rec is not None:
+                    fail_job(db, job_rec, str(exc))
+            except Exception:
+                logger.exception("analysis failed for job %s", job_id)
+                db.rollback()
+                job_rec = db.get(Job, job_id)
+                repo_rec = db.get(Repo, job.repo_id)
+                if repo_rec is not None and not has_prior_done:
+                    _cleanup_failed_artifacts(repo_rec, repo_path)
+                if job_rec is not None:
+                    fail_job(db, job_rec, "Analysis failed. Check the server logs.")
+            finally:
+                if should_delete_clone_after_job():
+                    _remove_tree(repo_path)
                     repo_rec = db.get(Repo, job.repo_id)
-                    if job_rec is not None:
-                        db.query(FileRisk).filter(FileRisk.job_id == job_rec.id).delete()
-                        job_rec.status = "cancelled"
-                        job_rec.error = None
-                        job_rec.finished_at = datetime.now(timezone.utc)
-                    if repo_rec is not None and not has_prior_done:
-                        _cleanup_failed_artifacts(repo_rec, repo_path, remove_models=True)
-                    db.commit()
-                except UserFacingError as exc:
-                    db.rollback()
-                    job_rec = db.get(Job, job_id)
-                    repo_rec = db.get(Repo, job.repo_id)
-                    if repo_rec is not None and not has_prior_done:
-                        _cleanup_failed_artifacts(repo_rec, repo_path)
-                    if job_rec is not None:
-                        fail_job(db, job_rec, str(exc))
-                except Exception:
-                    logger.exception("analysis failed for job %s", job_id)
-                    db.rollback()
-                    job_rec = db.get(Job, job_id)
-                    repo_rec = db.get(Repo, job.repo_id)
-                    if repo_rec is not None and not has_prior_done:
-                        _cleanup_failed_artifacts(repo_rec, repo_path)
-                    if job_rec is not None:
-                        fail_job(db, job_rec, "Analysis failed. Check the server logs.")
+                    if repo_rec is not None and repo_rec.local_path is not None:
+                        repo_rec.local_path = None
+                        db.commit()
     finally:
+        if slot_acquired:
+            _release_worker_slot()
         _job_local.job_id = None
         _job_local.cancel_event = None
         _unregister_cancel_state(job_id)

@@ -3,33 +3,57 @@ from __future__ import annotations
 import argparse
 from datetime import datetime
 import logging
+import os
 from pathlib import Path
 import re
 import subprocess
+from typing import Sequence
+
+from backend.api.config import get_allowed_hosts
 
 logger = logging.getLogger(__name__)
 
-# Use \Z instead of $ so trailing newlines cannot sneak past validation,
-# and re.ASCII so \w only matches ASCII alphanumeric characters and underscore.
+# Enforce ASCII-only exact host + owner/repo segments (no credentials, queries, or fragments).
 GITHUB_URL_PATTERN = re.compile(
-    r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?\Z",
+    r"^https://([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?/?\Z",
     re.ASCII,
 )
 
 
-def parse_repo_url(url: str) -> tuple[str, str]:
-    """Validate a GitHub HTTPS repository URL and return (owner, repo)."""
+def parse_repo_url(
+    url: str,
+    allowed_hosts: Sequence[str] | None = None,
+) -> tuple[str, str]:
+    """Validate an HTTPS repository URL against strict owner/repo and exact host rules."""
     if not isinstance(url, str):
         raise ValueError(f"Repository URL must be a string, got {type(url).__name__}")
 
-    # Do not call .strip() before matching so leading/trailing whitespace is rejected.
+    if not url or not url.isascii():
+        raise ValueError("Repository URL must use plain ASCII characters.")
+
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch.isspace() for ch in url):
+        raise ValueError("Repository URL must not contain whitespace or control characters.")
+
     match = GITHUB_URL_PATTERN.match(url)
     if not match:
-        raise ValueError(f"Not a valid GitHub repository URL: {url!r}")
+        raise ValueError(
+            "Repository URL must match https://github.com/<owner>/<repo>."
+        )
 
-    owner, repo = match.group(1), match.group(2)
-    if owner in {".", ".."} or repo in {".", "..", ".git"}:
-        raise ValueError(f"Not a valid GitHub repository URL: {url!r}")
+    host, owner, repo = match.group(1), match.group(2), match.group(3)
+    valid_hosts = {
+        h.strip().lower()
+        for h in (allowed_hosts if allowed_hosts is not None else get_allowed_hosts())
+        if h.strip()
+    }
+    if host.lower() not in valid_hosts:
+        raise ValueError(f"Repository host {host!r} is not allowed.")
+
+    if owner.startswith("-") or repo.startswith("-"):
+        raise ValueError("Owner and repository names must not start with '-'.")
+
+    if owner in {".", ".."} or repo in {".", "..", ".git"} or repo.lower().endswith(".git"):
+        raise ValueError("Not a valid repository owner or name.")
 
     return owner, repo
 
@@ -41,9 +65,11 @@ def run_git(args: list[str], cwd: Path | None = None) -> str:
     try:
         # Force UTF-8 decoding with replacement because Windows defaults to cp1252,
         # which raises UnicodeDecodeError on commit metadata containing non-ASCII bytes.
+        git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
         result = subprocess.run(
             cmd,
             cwd=cwd,
+            env=git_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -75,7 +101,7 @@ def clone_repo(url: str, dest_dir: Path) -> Path:
     else:
         dest_dir.mkdir(parents=True, exist_ok=True)
         logger.info("Cloning %s into %s.", canonical_url, target)
-        run_git(["clone", canonical_url, str(target)])
+        run_git(["-c", "credential.helper=", "clone", "--", canonical_url, str(target)])
 
     return target
 

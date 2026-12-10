@@ -1,3 +1,7 @@
+import {
+  formatHttpErrorMessage,
+  parseRetryAfterSeconds,
+} from "../lib/errors";
 import type {
   ApiMode,
   FileRisk,
@@ -27,11 +31,17 @@ export const API_BASE: string = resolveApiBase(import.meta.env.VITE_API_URL);
 
 export class ApiError extends Error {
   status: number;
+  retryAfterSeconds: number | null;
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    retryAfterSeconds: number | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -89,8 +99,17 @@ async function request<T>(
   });
   if (!res.ok) {
     const body: unknown = await res.json().catch(() => ({}));
-    const message = extractErrorMessage(body, res.statusText || "Request failed");
-    throw new ApiError(res.status, message);
+    const rawMessage = extractErrorMessage(
+      body,
+      res.statusText || "Request failed",
+    );
+    const retryAfter = parseRetryAfterSeconds(res.headers.get("Retry-After"));
+    const friendlyMessage = formatHttpErrorMessage(
+      res.status,
+      rawMessage,
+      retryAfter,
+    );
+    throw new ApiError(res.status, friendlyMessage, retryAfter);
   }
   return res.json() as Promise<T>;
 }

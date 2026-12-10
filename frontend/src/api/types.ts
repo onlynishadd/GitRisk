@@ -20,6 +20,7 @@ export type RiskLevel = "high" | "medium" | "low";
 
 export interface JobCreated {
   job_id: string;
+  queue_position?: number | null;
 }
 
 export interface JobStatus {
@@ -33,6 +34,7 @@ export interface JobStatus {
   trained_at: string | null;
   created_at: string;
   finished_at: string | null;
+  queue_position?: number | null;
 }
 
 export interface RepoSummary {
