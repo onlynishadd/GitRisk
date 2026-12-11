@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  UNREACHABLE_FETCH_MESSAGE,
+  formatClientError,
   formatHttpErrorMessage,
   formatQueuedMessage,
   parseRetryAfterSeconds,
@@ -45,6 +47,30 @@ describe("formatHttpErrorMessage", () => {
     );
     expect(formatHttpErrorMessage(503, "Server storage is full.", 3600)).toBe(
       "The analysis server is temporarily out of storage. Try again in 1 hour.",
+    );
+  });
+});
+
+describe("formatClientError", () => {
+  it("maps TypeError network errors to friendly wake message and preserves server messages", () => {
+    expect(formatClientError(new TypeError("Failed to fetch"))).toBe(
+      UNREACHABLE_FETCH_MESSAGE,
+    );
+    expect(formatClientError(new TypeError("Load failed"))).toBe(
+      UNREACHABLE_FETCH_MESSAGE,
+    );
+    expect(
+      formatClientError(
+        Object.assign(new Error("This repository is larger than 100 MB."), {
+          status: 413,
+        }),
+      ),
+    ).toBe("This repository is larger than 100 MB.");
+    expect(formatClientError(new Error("unexpected raw browser trace"))).toBe(
+      "Unable to complete request. Try again in a minute.",
+    );
+    expect(formatClientError("raw browser glitch")).toBe(
+      "Unable to complete request. Try again in a minute.",
     );
   });
 });

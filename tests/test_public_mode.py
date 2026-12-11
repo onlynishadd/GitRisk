@@ -98,7 +98,11 @@ def test_public_url_validation_accepts_expected_forms(
     good_url: str,
 ) -> None:
     """Canonical GitHub HTTPS URLs with optional .git and trailing slash are accepted and deduped."""
-    monkeypatch.setattr(services, "precheck_github_repo_size", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        services,
+        "check_repo_eligibility",
+        lambda *_a, **_kw: {"tier": "model", "codes": ["eligible"], "messages": [], "stats": {}},
+    )
     monkeypatch.setattr(services, "run_analysis", lambda _job_id: None)
 
     resp = public_client.post("/analyze", json={"repo_url": good_url})
@@ -155,18 +159,22 @@ def test_git_clone_uses_end_of_options_no_credentials_and_maps_private_to_422(
     assert len(recorded) == 1
     cmd, env = recorded[0]
     assert "-c" in cmd and "credential.helper=" in cmd
+    assert "--no-tags" in cmd and "--single-branch" in cmd
     dash_idx = cmd.index("--")
     assert cmd[dash_idx + 1] == "https://github.com/org/private.git"
     assert env.get("GIT_TERMINAL_PROMPT") == "0"
 
-    # Also test pre-check 404 maps straight to 422 on POST /analyze.
+    # Also test pre-check 404 maps straight to 422 {code, message} on POST /analyze.
     def fake_urlopen(*_a, **_kw):
         raise urllib.error.HTTPError("https://api.github.com", 404, "Not Found", {}, None)  # type: ignore[arg-type]
 
     monkeypatch.setattr(services.urllib.request, "urlopen", fake_urlopen)
     resp = public_client.post("/analyze", json={"repo_url": "https://github.com/org/private"})
     assert resp.status_code == 422
-    assert resp.json()["detail"] == "Repository not found or not public"
+    assert resp.json() == {
+        "code": "not_found",
+        "message": "Repository not found or not public.",
+    }
 
 
 def test_rate_limit_header_identity_and_hashed_logging(
@@ -177,7 +185,11 @@ def test_rate_limit_header_identity_and_hashed_logging(
     """Sliding-window limits enforce 5/hr on POST /analyze and 60/min elsewhere with IP header & hashed logs."""
     monkeypatch.setenv("GITRISK_CLIENT_IP_HEADER", "X-Forwarded-For")
     monkeypatch.setenv("GITRISK_MAX_QUEUE", "20")
-    monkeypatch.setattr(services, "precheck_github_repo_size", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        services,
+        "check_repo_eligibility",
+        lambda *_a, **_kw: {"tier": "model", "codes": ["eligible"], "messages": [], "stats": {}},
+    )
     monkeypatch.setattr(services, "run_analysis", lambda _job_id: None)
     clock: list[float] = public_client.fake_clock  # type: ignore[attr-defined]
 
@@ -245,7 +257,11 @@ def test_queue_full_and_queue_position(
 ) -> None:
     """Queue reports 1-based queue_position when queued and returns 503 + Retry-After when full."""
     monkeypatch.setenv("GITRISK_MAX_QUEUE", "2")
-    monkeypatch.setattr(services, "precheck_github_repo_size", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        services,
+        "check_repo_eligibility",
+        lambda *_a, **_kw: {"tier": "model", "codes": ["eligible"], "messages": [], "stats": {}},
+    )
     monkeypatch.setattr(services, "run_analysis", lambda _job_id: None)
 
     r1 = public_client.post("/analyze", json={"repo_url": "https://github.com/org/one"})
@@ -267,15 +283,17 @@ def test_github_api_size_cap_cached_and_fallback(
     public_client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """GitHub API repo size > 100 MB yields 413, is cached 1 hour, and falls back cleanly on errors."""
+    """GitHub API repo size > 100 MB yields 422 {code: too_large}, is negative-cached 24h, and errors yield 503."""
     monkeypatch.setenv("GITRISK_ANALYZE_RATE_LIMIT", "20")
     calls = 0
 
     class FakeResp:
         status = 200
+        headers: dict[str, str] = {}
 
-        def __init__(self, size_kb: int) -> None:
-            self._data = json.dumps({"size": size_kb}).encode("utf-8")
+        def __init__(self, payload: object, headers: dict[str, str] | None = None) -> None:
+            self._data = json.dumps(payload).encode("utf-8")
+            self.headers = headers or {}
 
         def read(self) -> bytes:
             return self._data
@@ -286,36 +304,47 @@ def test_github_api_size_cap_cached_and_fallback(
         def __exit__(self, *_a):
             return False
 
-    def fake_urlopen_large(*_a, **_kw):
+    def fake_urlopen_large(req, **_kw):
         nonlocal calls
         calls += 1
-        return FakeResp(150_000)  # ~146 MB > 100 MB
+        url = req.full_url
+        if url.endswith("/repos/org/giant"):
+            return FakeResp({"size": 150_000})  # ~146 MB > 100 MB
+        if url.endswith("/languages"):
+            return FakeResp({"Python": 50_000})
+        if "/commits?per_page=1" in url and "&page=" not in url:
+            return FakeResp(
+                [{"commit": {"author": {"date": "2026-12-01T00:00:00Z"}}}],
+                headers={"Link": '<https://api.github.com/repos/org/giant/commits?per_page=1&page=120>; rel="last"'},
+            )
+        return FakeResp([{"commit": {"author": {"date": "2022-01-01T00:00:00Z"}}}])
 
     monkeypatch.setattr(services.urllib.request, "urlopen", fake_urlopen_large)
     r1 = public_client.post("/analyze", json={"repo_url": "https://github.com/org/giant"})
-    assert r1.status_code == 413
-    assert "100 MB" in r1.json()["detail"]
-    assert calls == 1
+    assert r1.status_code == 422
+    assert r1.json()["code"] == "too_large"
+    assert "100 MB" in r1.json()["message"]
+    calls_first = calls
 
-    # Second check within 1 hour hits cache cleanly without a second API call.
+    # Second check within 24 hours hits negative cache cleanly without extra API calls.
     r2 = public_client.post("/analyze", json={"repo_url": "https://github.com/org/giant"})
-    assert r2.status_code == 413
-    assert calls == 1
+    assert r2.status_code == 422
+    assert calls == calls_first
 
-    # Advance fake clock past 1 hour -> cache expires.
-    public_client.fake_clock[0] += 3601.0  # type: ignore[attr-defined]
+    # Advance fake clock past 24 hours -> negative cache expires.
+    public_client.fake_clock[0] += 86401.0  # type: ignore[attr-defined]
     r3 = public_client.post("/analyze", json={"repo_url": "https://github.com/org/giant"})
-    assert r3.status_code == 413
-    assert calls == 2
+    assert r3.status_code == 422
+    assert calls > calls_first
 
-    # Rate limit / network failure falls back instead of failing POST /analyze.
+    # Rate limit / network failure returns 503 and starts NO job.
     def fake_urlopen_fail(*_a, **_kw):
         raise urllib.error.URLError("rate limit")
 
     monkeypatch.setattr(services.urllib.request, "urlopen", fake_urlopen_fail)
-    monkeypatch.setattr(services, "run_analysis", lambda _job_id: None)
-    r_ok = public_client.post("/analyze", json={"repo_url": "https://github.com/org/normal"})
-    assert r_ok.status_code == 202
+    r_err = public_client.post("/analyze", json={"repo_url": "https://github.com/org/transient"})
+    assert r_err.status_code == 503
+    assert "Couldn't check this repository right now" in r_err.json()["detail"]
 
 
 def test_result_cache_ttl_returns_existing_job_without_reanalysis(
@@ -324,7 +353,11 @@ def test_result_cache_ttl_returns_existing_job_without_reanalysis(
 ) -> None:
     """Within GITRISK_RESULT_TTL_HOURS, repeated or forced POST /analyze returns the cached job_id."""
     monkeypatch.setenv("GITRISK_RESULT_TTL_HOURS", "24")
-    monkeypatch.setattr(services, "precheck_github_repo_size", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        services,
+        "check_repo_eligibility",
+        lambda *_a, **_kw: {"tier": "model", "codes": ["eligible"], "messages": [], "stats": {}},
+    )
     monkeypatch.setattr(services, "run_analysis", lambda _job_id: None)
 
     with session_scope() as db:

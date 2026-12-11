@@ -38,6 +38,7 @@ from backend.api.schemas import (
     FunctionRiskOut,
     JobCreated,
     JobStatus,
+    PrecheckResponse,
     PRRiskRequest,
     PRRiskResponse,
     ReasonOut,
@@ -136,6 +137,19 @@ class _DynamicCORSMiddleware:
         await self._cached_mw(scope, receive, send)
 
 
+def _parse_precheck_repo_param(raw: str) -> tuple[str, str]:
+    """Validate ?repo=owner/name or full https://github.com/owner/name via strict URL rules."""
+    if not raw or not isinstance(raw, str):
+        raise ValueError("Repository parameter is required.")
+    if "://" in raw or raw.startswith(("http", "git@", "file:")):
+        return parse_repo_url(raw)
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("Repository name must not contain whitespace or control characters.")
+    if "/" not in raw:
+        raise ValueError("Repository must be formatted as owner/name.")
+    return parse_repo_url(f"https://github.com/{raw}")
+
+
 def get_or_create_repo(db: Session, url: str, owner: str, name: str) -> Repo:
     """Return existing Repo row for url (case-insensitive) or insert and commit a new one."""
     existing = db.scalar(select(Repo).where(func.lower(Repo.url) == url.lower()))
@@ -161,13 +175,32 @@ def _register_routes(application: FastAPI) -> None:
         """Fast liveness check with zero database or git work."""
         return {"status": "ok"}
 
+    @application.get("/precheck", response_model=PrecheckResponse)
+    def precheck(repo: str = Query(..., min_length=3)) -> PrecheckResponse:
+        """Check GitHub metadata, language share, and commit span before queueing analysis."""
+        try:
+            owner, name = _parse_precheck_repo_param(repo)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
+            result = services.check_repo_eligibility(owner, name)
+        except services.GitHubUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=str(exc),
+                headers={"Retry-After": "120"},
+            ) from exc
+
+        return PrecheckResponse(**result)
+
     @application.post("/analyze", response_model=JobCreated, status_code=202)
     def analyze(
         req: AnalyzeRequest,
         background: BackgroundTasks,
         db: Session = Depends(get_db),
-    ) -> JobCreated:
-        """Validate repository URL, apply public-mode guards/cache, queue job, and return job_id."""
+    ) -> Any:
+        """Validate repository URL, apply public-mode eligibility/guards/cache, queue job."""
         owner, name = parse_repo_url(req.repo_url)
         parsed_host = (urlparse(req.repo_url).hostname or "github.com").lower()
         canonical_url = f"https://{parsed_host}/{owner}/{name}"
@@ -189,6 +222,8 @@ def _register_routes(application: FastAPI) -> None:
                 return JobCreated(
                     job_id=active_job.id,
                     queue_position=_compute_queue_position(db, active_job),
+                    mode=active_job.mode,
+                    mode_reason=active_job.mode_reason,
                 )
 
         if public_mode:
@@ -206,7 +241,12 @@ def _register_routes(application: FastAPI) -> None:
                 if completed_at is not None and (datetime.now(timezone.utc) - completed_at) < timedelta(
                     hours=ttl_hours
                 ):
-                    return JobCreated(job_id=latest_done.id, queue_position=None)
+                    return JobCreated(
+                        job_id=latest_done.id,
+                        queue_position=None,
+                        mode=latest_done.mode,
+                        mode_reason=latest_done.mode_reason,
+                    )
 
             if services.data_dir_exceeds_limit():
                 raise HTTPException(
@@ -230,19 +270,40 @@ def _register_routes(application: FastAPI) -> None:
                     headers={"Retry-After": "60"},
                 )
 
+            job_mode = "model"
+            job_mode_reason: str | None = None
             if parsed_host == "github.com":
                 try:
-                    services.precheck_github_repo_size(owner, name)
-                except services.GitHubRepoNotFoundError as exc:
-                    raise HTTPException(status_code=422, detail=str(exc)) from exc
-                except services.GitHubRepoTooLargeError as exc:
-                    raise HTTPException(status_code=413, detail=str(exc)) from exc
+                    eligibility = services.check_repo_eligibility(owner, name)
+                except services.GitHubUnavailableError as exc:
+                    raise HTTPException(
+                        status_code=503,
+                        detail=str(exc),
+                        headers={"Retry-After": "120"},
+                    ) from exc
+
+                if eligibility["tier"] == "unsupported":
+                    return JSONResponse(
+                        status_code=422,
+                        content={
+                            "code": eligibility["codes"][0],
+                            "message": eligibility["messages"][0],
+                        },
+                    )
+                if eligibility["tier"] == "heuristic":
+                    job_mode = "heuristic"
+                    job_mode_reason = eligibility["messages"][0]
+        else:
+            job_mode = "model"
+            job_mode_reason = None
 
         job = Job(
             id=str(uuid4()),
             repo_id=repo.id,
             status="queued",
             stage="queued",
+            mode=job_mode,
+            mode_reason=job_mode_reason,
             server_instance_id=CURRENT_INSTANCE_ID,
         )
         db.add(job)
@@ -250,7 +311,12 @@ def _register_routes(application: FastAPI) -> None:
         db.refresh(job)
         queue_pos = _compute_queue_position(db, job)
         background.add_task(services.run_analysis, job.id)
-        return JobCreated(job_id=job.id, queue_position=queue_pos)
+        return JobCreated(
+            job_id=job.id,
+            queue_position=queue_pos,
+            mode=job.mode,
+            mode_reason=job.mode_reason,
+        )
 
     @application.post("/jobs/{job_id}/cancel", response_model=JobStatus)
     def cancel_job(job_id: str, db: Session = Depends(get_db)) -> JobStatus:
@@ -288,6 +354,8 @@ def _register_routes(application: FastAPI) -> None:
             created_at=job.created_at,
             finished_at=job.finished_at,
             queue_position=_compute_queue_position(db, job),
+            mode=job.mode,
+            mode_reason=job.mode_reason,
         )
 
     @application.get("/jobs/{job_id}", response_model=JobStatus)
@@ -315,6 +383,8 @@ def _register_routes(application: FastAPI) -> None:
             created_at=job.created_at,
             finished_at=job.finished_at,
             queue_position=_compute_queue_position(db, job),
+            mode=job.mode,
+            mode_reason=job.mode_reason,
         )
 
     @application.get("/repos", response_model=list[RepoSummaryOut])
@@ -430,6 +500,8 @@ def _register_routes(application: FastAPI) -> None:
             model_name=latest_done.model_name,
             trained_at=latest_done.trained_at,
             previous_run_at=previous_run_at,
+            mode=latest_done.mode,
+            mode_reason=latest_done.mode_reason,
             files=files_out,
         )
 

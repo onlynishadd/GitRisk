@@ -50,6 +50,8 @@ class Job(Base):
     repo_id: Mapped[int] = mapped_column(ForeignKey("repos.id"), nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
     stage: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")
+    mode: Mapped[str] = mapped_column(String(16), nullable=False, default="model")
+    mode_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     server_instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -177,6 +179,10 @@ def _migrate_existing_schema(target_engine: Engine) -> None:
             conn.execute(text("ALTER TABLE jobs ADD COLUMN cancel_requested BOOLEAN NOT NULL DEFAULT 0"))
         if "server_instance_id" not in job_cols:
             conn.execute(text("ALTER TABLE jobs ADD COLUMN server_instance_id VARCHAR(64)"))
+        if "mode" not in job_cols:
+            conn.execute(text("ALTER TABLE jobs ADD COLUMN mode VARCHAR(16) NOT NULL DEFAULT 'model'"))
+        if "mode_reason" not in job_cols:
+            conn.execute(text("ALTER TABLE jobs ADD COLUMN mode_reason TEXT"))
 
         risk_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(file_risks)")).fetchall()}
         if "nloc" not in risk_cols:

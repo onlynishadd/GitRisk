@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
-from pathlib import Path
-from typing import Any, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Sequence
 
 import lizard
 import matplotlib
@@ -17,9 +17,12 @@ from xgboost import XGBClassifier
 
 from backend.ml.evaluate import drop_generated, format_dropped_generated_summary
 from backend.pipeline.features import (
+    FEATURE_SCHEMA_VERSION,
     _ensure_utc,
+    _normalize_repo_path,
     _parse_cutoff_date,
     build_feature_table,
+    build_feature_table_from_commits,
     snapshot_commit,
 )
 from backend.pipeline.ingest import run_git
@@ -33,6 +36,17 @@ MAX_CCN_FLAG: int = 10
 MAX_NLOC_FLAG: int = 60
 MAX_PARAMS_FLAG: int = 5
 DEFAULT_LOOKBACK_DAYS: int = 180
+
+HEURISTIC_EXTRA_EXCLUDED_DIRS: frozenset[str] = frozenset(
+    {"vendor", "third_party", "node_modules", "migrations"}
+)
+HEURISTIC_SIGNAL_COLUMNS: tuple[str, ...] = (
+    "nloc",
+    "max_ccn",
+    "churn_last_90d",
+    "n_commits",
+    "prior_bugfixes",
+)
 
 SENTINEL_PHRASES: dict[str, str] = {
     "days_since_last_bugfix": "no bug fix in the lookback window",
@@ -377,6 +391,140 @@ def rank_repo(
     ranking_path = reports_dir / f"{name}_ranking.json"
     ranking_path.write_text(json.dumps(full_ranking, indent=2), encoding="utf-8")
     logger.info("Wrote full ranking (%d files) to %s", len(full_ranking), ranking_path)
+
+    return full_ranking[:top_n]
+
+
+def _is_heuristic_ignored(path: str) -> bool:
+    """Return True if path resides inside heuristic-only ignored vendor/migration folders."""
+    parts = PurePosixPath(_normalize_repo_path(path)).parts[:-1]
+    return any(part.lower() in HEURISTIC_EXTRA_EXCLUDED_DIRS for part in parts)
+
+
+def rank_heuristic(
+    repo_path: Path,
+    cutoff: datetime | None = None,
+    top_n: int = 100_000,
+    lookback_days: int = DEFAULT_LOOKBACK_DAYS,
+    cache_dir: Path | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    on_process: Callable[[Any], None] | None = None,
+) -> list[dict[str, Any]]:
+    """Rank repository files at HEAD without labels or ML training via unweighted signal percentiles."""
+    from backend.pipeline.mine import build_commit_table, list_snapshot_blobs
+
+    commits_df = build_commit_table(
+        repo_path=repo_path,
+        cache_dir=cache_dir,
+        cancel_check=cancel_check,
+        on_process=on_process,
+    )
+    if cancel_check is not None and cancel_check():
+        raise InterruptedError("Operation cancelled during heuristic ranking.")
+
+    if cutoff is not None:
+        cutoff_utc = _ensure_utc(cutoff)
+        snapshot = snapshot_commit(repo_path, cutoff_utc)
+    else:
+        snapshot = run_git(["rev-parse", "--verify", "HEAD"], cwd=repo_path)
+        latest_raw = run_git(["log", "-1", "--format=%cI", snapshot], cwd=repo_path)
+        latest_dt = datetime.fromisoformat(latest_raw)
+        if latest_dt.tzinfo is None:
+            latest_dt = latest_dt.replace(tzinfo=timezone.utc)
+        cutoff_utc = latest_dt.astimezone(timezone.utc) + timedelta(seconds=1)
+
+    blobs = [
+        (fp, sha)
+        for fp, sha in list_snapshot_blobs(repo_path, snapshot, extensions=(".py",))
+        if not _is_heuristic_ignored(fp)
+    ]
+    if not blobs:
+        raise RuntimeError(f"No non-excluded Python source files found at HEAD in {repo_path}")
+
+    lizard_db = (
+        (cache_dir / f"{repo_path.name}_lizard_v{FEATURE_SCHEMA_VERSION}.sqlite")
+        if cache_dir is not None
+        else None
+    )
+    raw_features, _stats = build_feature_table_from_commits(
+        repo_path=repo_path,
+        commits_df=commits_df,
+        cutoff=cutoff_utc,
+        lookback_days=lookback_days,
+        extensions=(".py",),
+        lizard_db_path=lizard_db,
+        snapshot_hash=snapshot,
+        file_blobs=blobs,
+    )
+    features_df = drop_generated(raw_features).reset_index(drop=True)
+    if features_df.empty:
+        raise RuntimeError(f"No non-generated source files remain to rank in {repo_path}")
+
+    active_signals: list[str] = []
+    pct_columns: dict[str, np.ndarray] = {}
+    for col in HEURISTIC_SIGNAL_COLUMNS:
+        if col not in features_df.columns:
+            continue
+        series = pd.to_numeric(features_df[col], errors="coerce").fillna(0.0)
+        if col == "prior_bugfixes" and series.nunique() <= 1:
+            continue
+        active_signals.append(col)
+        pct_columns[col] = (series.rank(pct=True, method="average") * 100.0).to_numpy(dtype=float)
+
+    if not active_signals:
+        raise RuntimeError("No heuristic ranking signals available in feature table")
+
+    pct_matrix = np.column_stack([pct_columns[col] for col in active_signals])
+    scores = np.mean(pct_matrix, axis=1) / 100.0
+
+    # Deterministic tie-breaking via descending score then descending nloc.
+    nloc_tie = pd.to_numeric(features_df["nloc"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    order = sorted(
+        range(len(features_df)),
+        key=lambda i: (-float(scores[i]), -float(nloc_tie[i]), str(features_df.iloc[i]["file_path"])),
+    )
+
+    full_ranking: list[dict[str, Any]] = []
+    for rank_pos, idx in enumerate(order, start=1):
+        row = features_df.iloc[idx]
+        file_path = str(row["file_path"])
+
+        signal_candidates = sorted(
+            range(len(active_signals)),
+            key=lambda s_idx: (-float(pct_matrix[idx, s_idx]), active_signals[s_idx]),
+        )
+        reasons: list[dict[str, Any]] = []
+        for s_idx in signal_candidates:
+            if len(reasons) >= 3:
+                break
+            col_name = active_signals[s_idx]
+            raw_val = float(row[col_name]) if pd.notna(row[col_name]) else float("nan")
+            if np.isnan(raw_val) or _is_constant_in_reference(col_name, raw_val, features_df):
+                continue
+            reasons.append(
+                asdict(
+                    _format_feature_reason(
+                        col_name,
+                        raw_val,
+                        max(0.01, float(pct_matrix[idx, s_idx]) / 100.0),
+                        features_df,
+                    )
+                )
+            )
+
+        functions = risky_functions(repo_path, snapshot, file_path, top_n=5)
+        nloc_raw = row["nloc"] if "nloc" in row else None
+        nloc_val = int(round(float(nloc_raw))) if nloc_raw is not None and pd.notna(nloc_raw) else None
+        full_ranking.append(
+            {
+                "rank": rank_pos,
+                "file_path": file_path,
+                "risk_score": float(scores[idx]),
+                "nloc": nloc_val,
+                "reasons": reasons,
+                "functions": [asdict(fn) for fn in functions],
+            }
+        )
 
     return full_ranking[:top_n]
 

@@ -21,6 +21,8 @@ export type RiskLevel = "high" | "medium" | "low";
 export interface JobCreated {
   job_id: string;
   queue_position?: number | null;
+  mode?: "model" | "heuristic" | string;
+  mode_reason?: string | null;
 }
 
 export interface JobStatus {
@@ -35,6 +37,8 @@ export interface JobStatus {
   created_at: string;
   finished_at: string | null;
   queue_position?: number | null;
+  mode?: "model" | "heuristic" | string;
+  mode_reason?: string | null;
 }
 
 export interface RepoSummary {
@@ -90,11 +94,20 @@ export interface RiskResponse {
   model_name: string | null;
   trained_at: string | null;
   previous_run_at?: string | null;
+  mode?: "model" | "heuristic" | string;
+  mode_reason?: string | null;
   analysis_date?: string | null;
   is_seeded?: boolean;
   truncated?: boolean;
   total_files?: number;
   files: FileRisk[];
+}
+
+export interface PrecheckResult {
+  tier: "model" | "heuristic" | "unsupported";
+  codes: string[];
+  messages: string[];
+  stats: Record<string, unknown>;
 }
 
 export interface SeedIndexEntry {

@@ -1,7 +1,8 @@
 import { type FormEvent, Suspense, lazy, useMemo, useState } from "react";
 import type { ApiMode, RepoSummary } from "../api/types";
-import { INITIAL_SAVED_REPOS } from "../lib/constants";
+import { INITIAL_SAVED_REPOS, RUN_IT_YOURSELF_URL } from "../lib/constants";
 import { parseGitHubRepoUrl } from "../lib/paths";
+import type { PrecheckDisplay } from "../lib/precheck";
 
 const AllReposList = lazy(() => import("./AllReposList"));
 
@@ -11,6 +12,9 @@ interface RepoFormProps {
   isRunning: boolean;
   repos: RepoSummary[];
   selectedRepoSlug: string | null;
+  precheckDisplay?: PrecheckDisplay | null;
+  precheckWaking?: boolean;
+  precheckError?: string | null;
   onUrlChange: (value: string) => void;
   onUrlFocus?: () => void;
   onAnalyze: (repoUrl: string) => void;
@@ -24,6 +28,9 @@ export function RepoForm({
   isRunning,
   repos,
   selectedRepoSlug,
+  precheckDisplay = null,
+  precheckWaking = false,
+  precheckError = null,
   onUrlChange,
   onUrlFocus,
   onAnalyze,
@@ -33,8 +40,14 @@ export function RepoForm({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [showAllRepos, setShowAllRepos] = useState(false);
 
+  const analyzeDisabled =
+    isRunning || Boolean(precheckDisplay?.disableAnalyze);
+
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
+    if (analyzeDisabled) {
+      return;
+    }
     const parsed = parseGitHubRepoUrl(urlInput);
     if (!parsed) {
       onValidationFail();
@@ -89,15 +102,47 @@ export function RepoForm({
               disabled={isRunning}
               className="text-input"
             />
-            <button type="submit" disabled={isRunning} className="analyze-btn">
+            <button
+              type="submit"
+              disabled={analyzeDisabled}
+              className="analyze-btn"
+            >
               Analyze
             </button>
           </div>
-          {validationError && (
+          {validationError ? (
             <p id="repo-url-error" className="inline-error" role="alert">
               {validationError}
             </p>
-          )}
+          ) : precheckWaking ? (
+            <p className="precheck-line precheck-waking" role="status">
+              Waking the analysis server, this can take about a minute.
+            </p>
+          ) : precheckDisplay ? (
+            <p
+              className={`precheck-line precheck-${precheckDisplay.tier}`}
+              role={precheckDisplay.tier === "unsupported" ? "status" : undefined}
+            >
+              {precheckDisplay.text}
+              {precheckDisplay.showRunItYourself && (
+                <>
+                  {" "}
+                  <a
+                    href={RUN_IT_YOURSELF_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="header-link"
+                  >
+                    Run it yourself
+                  </a>
+                </>
+              )}
+            </p>
+          ) : precheckError ? (
+            <p className="precheck-line precheck-waking" role="status">
+              {precheckError}
+            </p>
+          ) : null}
         </div>
       </form>
 

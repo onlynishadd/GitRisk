@@ -1,4 +1,5 @@
 import {
+  formatClientError,
   formatHttpErrorMessage,
   parseRetryAfterSeconds,
 } from "../lib/errors";
@@ -7,6 +8,7 @@ import type {
   FileRisk,
   JobCreated,
   JobStatus,
+  PrecheckResult,
   RepoSummary,
   RiskResponse,
   SeedIndexEntry,
@@ -32,16 +34,19 @@ export const API_BASE: string = resolveApiBase(import.meta.env.VITE_API_URL);
 export class ApiError extends Error {
   status: number;
   retryAfterSeconds: number | null;
+  code: string | null;
 
   constructor(
     status: number,
     message: string,
     retryAfterSeconds: number | null = null,
+    code: string | null = null,
   ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.retryAfterSeconds = retryAfterSeconds;
+    this.code = code;
   }
 }
 
@@ -51,16 +56,40 @@ export interface ClientConfig {
   fetchFn: typeof fetch;
 }
 
+function getSafeFetch(override?: typeof fetch): typeof fetch {
+  if (override && override !== globalThis.fetch) {
+    return override;
+  }
+  return globalThis.fetch.bind(globalThis);
+}
+
 function defaultConfig(overrides?: Partial<ClientConfig>): ClientConfig {
   return {
     mode: overrides?.mode ?? API_MODE,
     baseUrl: overrides?.baseUrl !== undefined ? resolveApiBase(overrides.baseUrl) : API_BASE,
-    fetchFn: overrides?.fetchFn ?? fetch,
+    fetchFn: getSafeFetch(overrides?.fetchFn),
   };
 }
 
+function extractErrorCode(body: unknown): string | null {
+  if (typeof body !== "object" || body === null || !("code" in body)) {
+    return null;
+  }
+  const code = (body as { code?: unknown }).code;
+  return typeof code === "string" && code.trim().length > 0 ? code.trim() : null;
+}
+
 function extractErrorMessage(body: unknown, fallback: string): string {
-  if (typeof body !== "object" || body === null || !("detail" in body)) {
+  if (typeof body !== "object" || body === null) {
+    return fallback;
+  }
+  if ("message" in body) {
+    const msg = (body as { message?: unknown }).message;
+    if (typeof msg === "string" && msg.trim().length > 0) {
+      return msg;
+    }
+  }
+  if (!("detail" in body)) {
     return fallback;
   }
   const detail = (body as { detail?: unknown }).detail;
@@ -92,24 +121,34 @@ async function request<T>(
     throw new ApiError(503, "Analysis server requests are disabled in static mode.");
   }
 
-  const res = await cfg.fetchFn(`${cfg.baseUrl}${path}`, {
-    credentials: "omit",
-    headers: { "Content-Type": "application/json" },
-    ...init,
-  });
+  const doFetch = cfg.fetchFn;
+  let res: Response;
+  try {
+    res = await doFetch(`${cfg.baseUrl}${path}`, {
+      credentials: "omit",
+      headers: { "Content-Type": "application/json" },
+      ...init,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw err;
+    }
+    throw new ApiError(0, formatClientError(err));
+  }
   if (!res.ok) {
     const body: unknown = await res.json().catch(() => ({}));
     const rawMessage = extractErrorMessage(
       body,
       res.statusText || "Request failed",
     );
+    const code = extractErrorCode(body);
     const retryAfter = parseRetryAfterSeconds(res.headers.get("Retry-After"));
     const friendlyMessage = formatHttpErrorMessage(
       res.status,
       rawMessage,
       retryAfter,
     );
-    throw new ApiError(res.status, friendlyMessage, retryAfter);
+    throw new ApiError(res.status, friendlyMessage, retryAfter, code);
   }
   return res.json() as Promise<T>;
 }
@@ -237,13 +276,23 @@ export function pingHealth(cfgOverrides?: Partial<ClientConfig>): void {
   if (cfg.mode !== "hybrid") {
     return;
   }
-  void cfg
-    .fetchFn(`${cfg.baseUrl}/health`, {
-      method: "GET",
-      credentials: "omit",
-    })
-    .catch(() => undefined);
+  const doFetch = cfg.fetchFn;
+  void doFetch(`${cfg.baseUrl}/health`, {
+    method: "GET",
+    credentials: "omit",
+  }).catch(() => undefined);
 }
+
+export const precheckRepo = (
+  repoSlug: string,
+  signal?: AbortSignal,
+  cfgOverrides?: Partial<ClientConfig>,
+): Promise<PrecheckResult> =>
+  request<PrecheckResult>(
+    `/precheck?repo=${encodeURIComponent(repoSlug)}`,
+    { signal },
+    cfgOverrides,
+  );
 
 export const analyzeRepo = (
   repo_url: string,

@@ -35,6 +35,8 @@ interface RiskTableProps {
   modelName: string | null;
   trainedAt: string | null;
   previousRunAt?: string | null;
+  analysisMode?: string;
+  modeReason?: string | null;
   onAnalyzeAgain?: () => void;
 }
 
@@ -57,6 +59,8 @@ export function RiskTable({
   modelName,
   trainedAt,
   previousRunAt = null,
+  analysisMode = "model",
+  modeReason = null,
   onAnalyzeAgain,
 }: RiskTableProps) {
   const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
@@ -243,6 +247,16 @@ export function RiskTable({
           </span>
         </div>
       </div>
+
+      {analysisMode === "heuristic" && (
+        <p className="heuristic-notice" role="status">
+          Model-free ranking
+          {modeReason
+            ? `: ${modeReason.trim().replace(/\.+$/, "")}. `
+            : ": "}
+          This score has not been validated like the model ranking.
+        </p>
+      )}
 
       <div className="results-controls">
         <div

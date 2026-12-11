@@ -6,6 +6,15 @@ from typing import Final
 DEFAULT_ALLOWED_HOSTS: Final[tuple[str, ...]] = ("github.com",)
 DEFAULT_CORS_ORIGINS: Final[tuple[str, ...]] = ("http://localhost:5173",)
 
+# Product training/window schedule constants (shared by services and eligibility precheck).
+PRODUCT_LOOKBACK_DAYS: Final[int] = 180
+PRODUCT_WINDOW_DAYS: Final[int] = 90
+PRODUCT_STEP_DAYS: Final[int] = 90
+PRODUCT_MIN_CUTOFFS: Final[int] = 8
+PRODUCT_MIN_POSITIVE_ROWS: Final[int] = 30
+PRODUCT_MIN_REPO_COMMITS: Final[int] = 100
+PRODUCT_MAX_REPO_COMMITS: Final[int] = 20_000
+
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
     if raw is None:
@@ -79,8 +88,8 @@ def get_max_repo_mb() -> int:
 
 
 def get_clone_timeout_s() -> int:
-    """Git clone/fetch timeout in seconds (default 300 in public mode, 600 otherwise)."""
-    default = 300 if is_public_mode() else 600
+    """Git clone/fetch timeout in seconds (default 480 in public mode, 600 otherwise)."""
+    default = 480 if is_public_mode() else 600
     return _parse_int(os.environ.get("GITRISK_CLONE_TIMEOUT_S"), default, minimum=1)
 
 
@@ -122,6 +131,14 @@ def should_delete_clone_after_job() -> bool:
 def get_max_data_gb() -> float:
     """Maximum total size of data/ in GB before new jobs are refused with 503."""
     return _parse_float(os.environ.get("GITRISK_MAX_DATA_GB"), 2.0, minimum=0.01)
+
+
+def get_github_token() -> str | None:
+    """Optional GitHub personal access / app token sent as Bearer on API prechecks."""
+    raw = os.environ.get("GITRISK_GITHUB_TOKEN")
+    if raw is None or not raw.strip():
+        return None
+    return raw.strip()
 
 
 def resolve_port() -> int:

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { JobStage, JobStatus } from "../api/types";
-import { README_URL } from "../lib/constants";
+import { README_URL, RUN_IT_YOURSELF_URL } from "../lib/constants";
 import {
   SERVER_RESTARTED_MESSAGE,
   SERVER_UNREACHABLE_MESSAGE,
@@ -22,6 +22,7 @@ import {
 interface JobProgressProps {
   job: JobStatus | null;
   error: string | null;
+  errorCode?: string | null;
   startingLabel?: string | null;
   isCancelling?: boolean;
   isWaking?: boolean;
@@ -51,6 +52,7 @@ interface ProgressDisplayState {
 export function JobProgress({
   job,
   error,
+  errorCode = null,
   startingLabel = null,
   isCancelling = false,
   isWaking = false,
@@ -299,7 +301,21 @@ export function JobProgress({
               </a>
               .
             </p>
-          ) : !isLostJob ? (
+          ) : errorCode === "too_large" ||
+            errorCode === "clone_timeout" ||
+            /Cloning took (?:longer|too long)/i.test(displayError) ? (
+            <p className="failure-hint">
+              <a
+                href={RUN_IT_YOURSELF_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="header-link"
+              >
+                Run it yourself
+              </a>
+            </p>
+          ) : errorCode === "not_found" ||
+            /not found or not public/i.test(displayError) ? (
             <p className="failure-hint">
               Check the URL is a public GitHub repository and try again.
             </p>

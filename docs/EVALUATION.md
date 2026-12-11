@@ -72,3 +72,8 @@
   1. Run `python -m backend.pipeline.dataset compare <old_csv> <new_csv>` against the previous CSV and explain every difference.
 - **If a metric function changes:**
   1. Update `tests/fixtures/metrics_fixture.csv` and the stored expected values in `tests/test_golden_pipeline.py` on purpose and state why in the commit message.
+
+## 9. Heuristic Fallback Score (Live Product Only)
+
+- When a repository is eligible (`>= 30` days and `>= 20` commits) but has fewer than `MIN_MODEL_DAYS` of history (`LOOKBACK + (MIN_CUTOFFS - 1) * STEP + WINDOW`), or ends with too few positive labels / usable variation after mining, the web service ranks files at `HEAD` using the unweighted mean of within-repo percentile ranks over `nloc`, `max_ccn`, `churn_last_90d`, `n_commits`, and `prior_bugfixes` (when non-constant).
+- **Status:** model-free; each single-signal baseline was evaluated in our study, the combination was not; no claims are made for it.

@@ -2,16 +2,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  ApiError,
   analyzeRepo,
   getJob,
   getSeedRisk,
   listRepos,
   normalizeSeedIndex,
   pingHealth,
+  precheckRepo,
   resolveApiBase,
   resolveApiMode,
   seedPayloadToRiskResponse,
 } from "./client.ts";
+import { UNREACHABLE_FETCH_MESSAGE } from "../lib/errors.ts";
 import type { SeedRepoPayload } from "./types.ts";
 
 describe("API mode and base URL configuration", () => {
@@ -206,5 +209,44 @@ describe("Seed schema and SPA fallback artifacts", () => {
     expect(vercel).toEqual({
       rewrites: [{ source: "/(.*)", destination: "/index.html" }],
     });
+  });
+
+  it("calls /precheck with encoded slug and maps Failed to fetch into ApiError", async () => {
+    const fetchOk = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          tier: "model",
+          codes: [],
+          messages: [],
+          stats: { history_days: 1200, commit_count: 500 },
+        }),
+        { status: 200 },
+      );
+    });
+    const controller = new AbortController();
+    const res = await precheckRepo("pallets/flask", controller.signal, {
+      mode: "hybrid",
+      baseUrl: "https://api.example.com",
+      fetchFn: fetchOk as unknown as typeof fetch,
+    });
+    expect(res.tier).toBe("model");
+    expect(fetchOk).toHaveBeenCalledWith(
+      "https://api.example.com/precheck?repo=pallets%2Fflask",
+      expect.objectContaining({
+        credentials: "omit",
+        signal: controller.signal,
+      }),
+    );
+
+    const fetchDown = vi.fn(async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    await expect(
+      precheckRepo("pallets/flask", undefined, {
+        mode: "hybrid",
+        baseUrl: "https://api.example.com",
+        fetchFn: fetchDown as unknown as typeof fetch,
+      }),
+    ).rejects.toThrowError(new ApiError(0, UNREACHABLE_FETCH_MESSAGE));
   });
 });

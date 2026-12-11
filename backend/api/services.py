@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -19,7 +20,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.api.config import (
+    PRODUCT_LOOKBACK_DAYS,
+    PRODUCT_MAX_REPO_COMMITS,
+    PRODUCT_MIN_CUTOFFS,
+    PRODUCT_MIN_POSITIVE_ROWS,
+    PRODUCT_MIN_REPO_COMMITS,
+    PRODUCT_STEP_DAYS,
+    PRODUCT_WINDOW_DAYS,
     get_clone_timeout_s,
+    get_github_token,
     get_job_timeout_s,
     get_max_concurrent_jobs,
     get_max_data_gb,
@@ -29,7 +38,7 @@ from backend.api.config import (
 )
 
 from backend.api.db import AnalysisRun, FileRisk, Job, Repo, RunFile, session_scope
-from backend.ml.explain import rank_repo
+from backend.ml.explain import rank_heuristic, rank_repo
 from backend.ml.train import (
     chronological_split,
     evaluate_holdout,
@@ -40,19 +49,20 @@ from backend.ml.train import (
     summarize_walk_forward,
 )
 from backend.pipeline.dataset import build_dataset, make_cutoffs
+from backend.pipeline.eligibility import evaluate as evaluate_eligibility
 from backend.pipeline.ingest import count_commits, get_commit_date_range, parse_repo_url
 
 logger = logging.getLogger(__name__)
 
 # Dataset configuration matching the evaluated pipeline parameters.
-LOOKBACK: int = 180
-WINDOW: int = 90
-STEP: int = 90
+LOOKBACK: int = PRODUCT_LOOKBACK_DAYS
+WINDOW: int = PRODUCT_WINDOW_DAYS
+STEP: int = PRODUCT_STEP_DAYS
 
-MIN_CUTOFFS: int = 8
-MIN_POSITIVE_ROWS: int = 30
-MAX_REPO_COMMITS: int = 20_000
-MIN_REPO_COMMITS: int = 100
+MIN_CUTOFFS: int = PRODUCT_MIN_CUTOFFS
+MIN_POSITIVE_ROWS: int = PRODUCT_MIN_POSITIVE_ROWS
+MAX_REPO_COMMITS: int = PRODUCT_MAX_REPO_COMMITS
+MIN_REPO_COMMITS: int = PRODUCT_MIN_REPO_COMMITS
 MAX_STORED_FILES: int = 100
 MIN_DECREASE_SHAP_ABS: float = 0.05
 
@@ -61,6 +71,9 @@ CLONE_TIMEOUT_S: int = 600
 JOB_TIMEOUT_S: int = 1500
 MAX_REPO_MB: int = 800
 GITHUB_META_TTL_S: int = 3600
+GITHUB_NEGATIVE_TTL_S: int = 86400
+GITHUB_UNAVAILABLE_MSG: str = "Couldn't check this repository right now, try again in a few minutes"
+_LINK_LAST_RE = re.compile(r'<[^>]*[?&]page=(\d+)[^>]*>;\s*rel="last"', re.IGNORECASE)
 
 _DEFAULT_CLONE_TIMEOUT_S: int = 600
 _DEFAULT_JOB_TIMEOUT_S: int = 1500
@@ -81,7 +94,7 @@ _job_local = threading.local()
 _ORIG_SUBPROCESS_RUN = subprocess.run
 
 _meta_lock = threading.Lock()
-_github_meta_cache: dict[tuple[str, str], tuple[float, int, int | None]] = {}
+_github_meta_cache: dict[tuple[str, str, int], tuple[float, dict[str, Any]]] = {}
 _meta_clock: Callable[[], float] = time.monotonic
 
 
@@ -99,6 +112,10 @@ class GitHubRepoNotFoundError(Exception):
 
 class GitHubRepoTooLargeError(Exception):
     """Raised when a repository exceeds the configured maximum size in MB."""
+
+
+class GitHubUnavailableError(Exception):
+    """Raised when GitHub API fails (403, 429, network error) during precheck."""
 
 
 def _effective_clone_timeout() -> int:
@@ -132,58 +149,149 @@ def reset_github_meta_cache() -> None:
         _github_meta_cache.clear()
 
 
-def _fetch_github_repo_metadata(owner: str, name: str) -> tuple[int, int | None] | None:
-    """Fetch (http_status, size_kb) from GitHub REST API, returning None on transient failures."""
-    url = f"https://api.github.com/repos/{owner}/{name}"
-    req = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "GitRisk",
-        },
-        method="GET",
-    )
+def _github_api_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "GitRisk",
+    }
+    token = get_github_token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _github_api_get(url: str) -> tuple[int, Any, dict[str, str]]:
+    """Perform a single GitHub REST GET request returning (status, json_body, lower_headers)."""
+    req = urllib.request.Request(url, headers=_github_api_headers(), method="GET")
     try:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             status = int(getattr(resp, "status", 200))
-            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-            raw_size = payload.get("size") if isinstance(payload, dict) else None
-            size_kb = int(raw_size) if raw_size is not None else None
-            return status, size_kb
+            raw_headers = getattr(resp, "headers", None) or {}
+            lower_headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+            raw_body = resp.read().decode("utf-8", errors="replace")
+            payload = json.loads(raw_body) if raw_body.strip() else None
+            return status, payload, lower_headers
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            return 404, None
-        logger.debug("GitHub API returned HTTP %s for %s/%s; skipping pre-check.", exc.code, owner, name)
-        return None
+            return 404, None, {}
+        if exc.code == 409:
+            return 409, None, {}
+        logger.warning("GitHub API returned HTTP %s for %s", exc.code, url)
+        raise GitHubUnavailableError(GITHUB_UNAVAILABLE_MSG) from exc
     except Exception as exc:
-        logger.debug("GitHub API pre-check failed for %s/%s (%s); skipping pre-check.", owner, name, exc)
+        logger.warning("GitHub API request failed for %s (%s)", url, type(exc).__name__)
+        raise GitHubUnavailableError(GITHUB_UNAVAILABLE_MSG) from exc
+
+
+def _parse_last_page_from_link(link_header: str | None) -> int | None:
+    if not link_header:
         return None
+    match = _LINK_LAST_RE.search(link_header)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except ValueError:
+        return None
+
+
+def _extract_commit_date(entry: Any) -> str | None:
+    if not isinstance(entry, dict):
+        return None
+    commit_obj = entry.get("commit")
+    if not isinstance(commit_obj, dict):
+        return None
+    for section in ("author", "committer"):
+        sec_obj = commit_obj.get(section)
+        if isinstance(sec_obj, dict) and isinstance(sec_obj.get("date"), str):
+            return sec_obj["date"]
+    return None
+
+
+def check_repo_eligibility(
+    owner: str,
+    name: str,
+    max_repo_mb: int | None = None,
+) -> dict[str, Any]:
+    """Query GitHub API (/repos, /languages, /commits) with 1h/24h cache and evaluate tier."""
+    cap_mb = max_repo_mb if max_repo_mb is not None else _effective_max_repo_mb()
+    key = (owner.lower(), name.lower(), cap_mb)
+    now = _meta_clock()
+
+    with _meta_lock:
+        cached = _github_meta_cache.get(key)
+        if cached is not None:
+            cached_at, cached_result = cached
+            ttl = (
+                GITHUB_NEGATIVE_TTL_S
+                if cached_result.get("tier") == "unsupported"
+                else GITHUB_META_TTL_S
+            )
+            if (now - cached_at) < ttl:
+                return dict(cached_result)
+
+    base = f"https://api.github.com/repos/{owner}/{name}"
+    meta_status, meta_body, _ = _github_api_get(base)
+    if meta_status == 404 or not isinstance(meta_body, dict):
+        result = evaluate_eligibility(
+            meta=None,
+            languages=None,
+            first_commit_at=None,
+            last_commit_at=None,
+            commit_count=0,
+            caps={"max_repo_mb": cap_mb},
+        )
+        with _meta_lock:
+            _github_meta_cache[key] = (_meta_clock(), dict(result))
+        return result
+
+    lang_status, lang_body, _ = _github_api_get(f"{base}/languages")
+    languages = lang_body if (lang_status == 200 and isinstance(lang_body, dict)) else {}
+
+    c_status, commits_latest, c_headers = _github_api_get(f"{base}/commits?per_page=1")
+    commit_count = 0
+    last_commit_at: str | None = None
+    first_commit_at: str | None = None
+
+    if c_status != 409 and isinstance(commits_latest, list) and commits_latest:
+        last_commit_at = _extract_commit_date(commits_latest[0])
+        last_page = _parse_last_page_from_link(c_headers.get("link"))
+        if last_page is not None and last_page > 1:
+            commit_count = last_page
+            f_status, commits_first, _ = _github_api_get(
+                f"{base}/commits?per_page=1&page={last_page}"
+            )
+            if f_status == 200 and isinstance(commits_first, list) and commits_first:
+                first_commit_at = _extract_commit_date(commits_first[0])
+            else:
+                first_commit_at = last_commit_at
+        else:
+            commit_count = len(commits_latest)
+            first_commit_at = last_commit_at
+
+    result = evaluate_eligibility(
+        meta=meta_body,
+        languages=languages,
+        first_commit_at=first_commit_at,
+        last_commit_at=last_commit_at,
+        commit_count=commit_count,
+        caps={"max_repo_mb": cap_mb},
+    )
+    with _meta_lock:
+        _github_meta_cache[key] = (_meta_clock(), dict(result))
+    return result
 
 
 def precheck_github_repo_size(owner: str, name: str, max_repo_mb: int | None = None) -> None:
-    """Check GitHub API repo size (1h cached) and reject missing/private or oversized repos."""
-    cap_mb = max_repo_mb if max_repo_mb is not None else _effective_max_repo_mb()
-    key = (owner.lower(), name.lower())
-    now = _meta_clock()
-    with _meta_lock:
-        cached = _github_meta_cache.get(key)
-        if cached is not None and (now - cached[0]) < GITHUB_META_TTL_S:
-            status, size_kb = cached[1], cached[2]
-        else:
-            cached = None
-
-    if cached is None:
-        fetched = _fetch_github_repo_metadata(owner, name)
-        if fetched is None:
-            return
-        status, size_kb = fetched
-        with _meta_lock:
-            _github_meta_cache[key] = (_meta_clock(), status, size_kb)
-
-    if status == 404:
-        raise GitHubRepoNotFoundError("Repository not found or not public")
-    if size_kb is not None and (size_kb * 1024) > (cap_mb * 1024 * 1024):
-        raise GitHubRepoTooLargeError(f"Repository is larger than {cap_mb} MB")
+    """Compatibility wrapper raising typed exceptions for not_found or too_large."""
+    result = check_repo_eligibility(owner, name, max_repo_mb=max_repo_mb)
+    if result["tier"] == "unsupported":
+        code = result["codes"][0]
+        msg = result["messages"][0]
+        if code == "not_found":
+            raise GitHubRepoNotFoundError(msg)
+        if code == "too_large":
+            raise GitHubRepoTooLargeError(msg)
 
 
 def get_data_dir() -> Path:
@@ -410,13 +518,35 @@ def _clone_or_fetch_repo(
         cwd: Path | None = target
     else:
         dest_dir.mkdir(parents=True, exist_ok=True)
-        args = ["git", "-c", "credential.helper=", "clone", "--", canonical_url, str(target)]
+        if is_public_mode():
+            args = [
+                "git",
+                "-c",
+                "credential.helper=",
+                "clone",
+                "--no-tags",
+                "--single-branch",
+                "--",
+                canonical_url,
+                str(target),
+            ]
+        else:
+            args = ["git", "-c", "credential.helper=", "clone", "--", canonical_url, str(target)]
         cwd = None
 
     job_id: str | None = getattr(_job_local, "job_id", None)
     cancel_event: threading.Event | None = getattr(_job_local, "cancel_event", None)
     clone_timeout = _effective_clone_timeout()
     git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+    def _timeout_message() -> str:
+        if is_public_mode():
+            minutes = max(1, round(clone_timeout / 60))
+            return (
+                f"Cloning took longer than {minutes} minutes on this server. "
+                "Try again, or run GitRisk locally."
+            )
+        return "Cloning took too long."
 
     # Preserve compatibility when tests monkeypatch services.subprocess.run directly.
     if subprocess.run is not _ORIG_SUBPROCESS_RUN:
@@ -433,11 +563,11 @@ def _clone_or_fetch_repo(
                 timeout=clone_timeout,
             )
         except subprocess.TimeoutExpired as exc:
-            raise UserFacingError("Cloning took too long.") from exc
+            raise UserFacingError(_timeout_message()) from exc
         if result.returncode != 0:
             stderr = result.stderr.strip() or "(no stderr)"
             if _is_private_or_missing_git_error(stderr):
-                raise UserFacingError("Repository not found or not public")
+                raise UserFacingError("Repository not found or not public.")
             raise RuntimeError(f"{' '.join(args)} failed (exit {result.returncode}): {stderr}")
         return target
 
@@ -482,7 +612,7 @@ def _clone_or_fetch_repo(
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=2)
-                raise UserFacingError("Cloning took too long.")
+                raise UserFacingError(_timeout_message())
             time.sleep(0.05)
         t_out.join(timeout=2)
         t_err.join(timeout=2)
@@ -496,7 +626,7 @@ def _clone_or_fetch_repo(
     if proc.returncode != 0:
         stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace").strip() or "(no stderr)"
         if _is_private_or_missing_git_error(stderr):
-            raise UserFacingError("Repository not found or not public")
+            raise UserFacingError("Repository not found or not public.")
         raise RuntimeError(f"{' '.join(args)} failed (exit {proc.returncode}): {stderr}")
 
     return target
@@ -655,8 +785,45 @@ def _store_file_risks(
     db.commit()
 
 
+def _finish_with_heuristic(
+    db: Session,
+    job: Job,
+    repo_path: Path,
+    *,
+    reason: str | None,
+    cancel_event: threading.Event,
+) -> None:
+    """Rank repo files via model-free heuristic signals at HEAD and persist results atomically."""
+    set_stage(db, job, "running", "ranking")
+    job.mode = "heuristic"
+    if reason is not None:
+        job.mode_reason = reason
+    job.model_name = None
+    job.model_features_json = None
+    job.trained_at = None
+    db.commit()
+
+    all_ranked = rank_heuristic(
+        repo_path=repo_path,
+        top_n=100_000,
+        lookback_days=LOOKBACK,
+        cache_dir=CACHE_DIR,
+        cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
+        on_process=lambda proc: _register_job_proc(job.id, proc),
+    )
+    _raise_if_cancelled(db, job, cancel_event)
+    finished_at = datetime.now(timezone.utc)
+    _store_file_risks(
+        db,
+        job,
+        all_ranked,
+        finished_at=finished_at,
+        cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
+    )
+
+
 def run_analysis(job_id: str) -> None:
-    """Execute ingest -> dataset -> train -> rank for job_id in a fresh DB session."""
+    """Execute ingest -> dataset -> train -> rank (or heuristic mode) for job_id in a fresh DB session."""
     cancel_event = _register_cancel_event(job_id)
     slot_acquired = False
     try:
@@ -700,21 +867,45 @@ def run_analysis(job_id: str) -> None:
 
                 # 1. Clone or fetch updates inside the existing clone directory.
                 set_stage(db, job, "running", "cloning")
+                clone_started = time.perf_counter()
                 repo_path = _clone_or_fetch_repo(repo.url, REPOS_DIR)
+                clone_elapsed = time.perf_counter() - clone_started
                 _raise_if_cancelled(db, job, cancel_event)
 
                 size_bytes = _directory_size_bytes(repo_path)
+                logger.info(
+                    "Cloned %s/%s in %.2fs (%.2f MB)",
+                    repo.owner,
+                    repo.name,
+                    clone_elapsed,
+                    size_bytes / (1024 * 1024),
+                )
                 max_repo_mb = _effective_max_repo_mb()
                 if size_bytes > max_repo_mb * 1024 * 1024:
                     _remove_tree(repo_path)
-                    msg = (
-                        f"Repository is larger than {max_repo_mb} MB"
-                        if is_public_mode()
-                        else "Repository is too large for this demo."
-                    )
+                    if is_public_mode():
+                        size_mb_int = max(1, round(size_bytes / (1024 * 1024)))
+                        msg = (
+                            f"This repository is {size_mb_int} MB. This server handles up to "
+                            f"{max_repo_mb} MB. Run GitRisk locally for larger repositories."
+                        )
+                    else:
+                        msg = "Repository is too large for this demo."
                     raise UserFacingError(msg)
                 repo.local_path = str(repo_path)
                 db.commit()
+
+                if job.mode == "heuristic":
+                    _check_job_timeout(started_at)
+                    _raise_if_cancelled(db, job, cancel_event)
+                    _finish_with_heuristic(
+                        db,
+                        job,
+                        repo_path,
+                        reason=job.mode_reason,
+                        cancel_event=cancel_event,
+                    )
+                    return
 
                 # 2. Enforce commit-count and date-range history bounds before building dataset.
                 _check_job_timeout(started_at)
@@ -726,6 +917,19 @@ def run_analysis(job_id: str) -> None:
                         f"Repository has {n_commits} commits (maximum supported is {MAX_REPO_COMMITS})."
                     )
                 if n_commits < MIN_REPO_COMMITS:
+                    if is_public_mode():
+                        _finish_with_heuristic(
+                            db,
+                            job,
+                            repo_path,
+                            reason=(
+                                f"Only {n_commits} commits were found (minimum {MIN_REPO_COMMITS} "
+                                "needed to train a model), so files are ranked with a simple size, "
+                                "complexity and churn score instead."
+                            ),
+                            cancel_event=cancel_event,
+                        )
+                        return
                     raise UserFacingError(
                         f"not enough history: repository has {n_commits} commits (minimum {MIN_REPO_COMMITS} required)."
                     )
@@ -739,6 +943,24 @@ def run_analysis(job_id: str) -> None:
                     step_days=STEP,
                 )
                 if len(cutoffs) < MIN_CUTOFFS:
+                    if is_public_mode():
+                        history_months = max(
+                            1,
+                            round((last_date - first_date).total_seconds() / (86400.0 * 30.0)),
+                        )
+                        need_months = max(1, round((LOOKBACK + (MIN_CUTOFFS - 1) * STEP + WINDOW) / 30.0))
+                        _finish_with_heuristic(
+                            db,
+                            job,
+                            repo_path,
+                            reason=(
+                                f"This repository has {history_months} months of history. A trained "
+                                f"model needs about {need_months} months, so files are ranked with "
+                                "a simple size, complexity and churn score instead."
+                            ),
+                            cancel_event=cancel_event,
+                        )
+                        return
                     raise UserFacingError(
                         f"not enough history: only {len(cutoffs)} cutoffs available (minimum {MIN_CUTOFFS} required)."
                     )
@@ -762,6 +984,19 @@ def run_analysis(job_id: str) -> None:
                 # 4. Require minimum positive defect labels before training.
                 n_positives = int(dataset_df["label"].sum()) if not dataset_df.empty else 0
                 if n_positives < MIN_POSITIVE_ROWS or dataset_df["label"].nunique() < 2:
+                    if is_public_mode():
+                        _finish_with_heuristic(
+                            db,
+                            job,
+                            repo_path,
+                            reason=(
+                                f"Only {n_positives} positive bug-fix examples were found (minimum "
+                                f"{MIN_POSITIVE_ROWS} needed to train a model), so files are ranked "
+                                "with a simple size, complexity and churn score instead."
+                            ),
+                            cancel_event=cancel_event,
+                        )
+                        return
                     raise UserFacingError(
                         f"not enough history: only {n_positives} positive bug-fix rows (minimum {MIN_POSITIVE_ROWS} required)."
                     )
@@ -772,12 +1007,34 @@ def run_analysis(job_id: str) -> None:
                 # 5. Train per-repo xgboost_small without file_age_days and record metadata.
                 set_stage(db, job, "running", "training")
                 model_name = f"{repo.owner}__{repo.name}"
-                active_features, trained_at = _train_repo_model(
-                    dataset_df=dataset_df,
-                    model_name=model_name,
-                    models_dir=MODELS_DIR,
-                    cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
-                )
+                try:
+                    active_features, trained_at = _train_repo_model(
+                        dataset_df=dataset_df,
+                        model_name=model_name,
+                        models_dir=MODELS_DIR,
+                        cancel_check=lambda: _is_job_cancelled(db, job, cancel_event),
+                    )
+                except (ValueError, RuntimeError) as exc:
+                    if is_public_mode():
+                        logger.warning(
+                            "Model training fell back to heuristic mode for %s/%s: %s",
+                            repo.owner,
+                            repo.name,
+                            exc,
+                        )
+                        _finish_with_heuristic(
+                            db,
+                            job,
+                            repo_path,
+                            reason=(
+                                "Not enough usable training variation across commit windows, so "
+                                "files are ranked with a simple size, complexity and churn score "
+                                "instead."
+                            ),
+                            cancel_event=cancel_event,
+                        )
+                        return
+                    raise
                 _raise_if_cancelled(db, job, cancel_event)
 
                 if (repo_path / ".git").is_dir():

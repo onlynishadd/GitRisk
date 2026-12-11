@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { API_MODE, ApiError, getJob } from "../api/client";
 import type { ApiMode, JobStatus } from "../api/types";
+import { formatClientError } from "../lib/errors";
 import {
   SERVER_UNREACHABLE_MS,
   WAKE_NOTICE_DELAY_MS,
@@ -170,12 +171,10 @@ export function useJobPolling(
           });
           return;
         }
-        const message =
-          err instanceof Error ? err.message : "Failed to reach analysis backend.";
         setState({
           targetJobId: jobId,
           job: null,
-          error: message,
+          error: formatClientError(err),
           isWaking: false,
           isUnreachable: false,
           isLostJob: false,

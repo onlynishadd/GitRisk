@@ -41,6 +41,32 @@ export function formatQueuedMessage(queuePosition?: number | null): string {
   return "Queued for analysis";
 }
 
+export const UNREACHABLE_FETCH_MESSAGE =
+  "Can't reach the analysis server. It may be waking up; try again in a minute.";
+
+export function isFetchNetworkError(err: unknown): boolean {
+  if (err instanceof TypeError) {
+    return true;
+  }
+  if (err instanceof Error) {
+    return /failed to fetch|networkerror|load failed|fetch failed/i.test(err.message);
+  }
+  return false;
+}
+
+export function formatClientError(err: unknown): string {
+  if (err instanceof Error && err.name === "AbortError") {
+    return err.message;
+  }
+  if (isFetchNetworkError(err)) {
+    return UNREACHABLE_FETCH_MESSAGE;
+  }
+  if (err instanceof Error && "status" in err && typeof (err as { status?: unknown }).status === "number") {
+    return err.message || "Request failed.";
+  }
+  return "Unable to complete request. Try again in a minute.";
+}
+
 export function formatHttpErrorMessage(
   status: number,
   serverMessage: string,

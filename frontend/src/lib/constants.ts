@@ -3,6 +3,9 @@ export const APP_NAME = "GitRisk";
 export const README_URL =
   "https://github.com/onlynishadd/GitRisk#readme";
 
+export const RUN_IT_YOURSELF_URL =
+  "https://github.com/onlynishadd/GitRisk#quickstart";
+
 export const EVALUATION_GUIDE_URL =
   "https://github.com/onlynishadd/GitRisk#evaluation-method";
 

@@ -279,6 +279,22 @@ body {
   color: var(--risk-high);
 }
 
+.precheck-line {
+  margin: 0;
+  max-width: 70ch;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.precheck-line.precheck-heuristic {
+  color: var(--ink);
+}
+
+.precheck-line.precheck-unsupported {
+  color: var(--risk-high);
+}
+
 .saved-repos {
   display: flex;
   flex-direction: column;
@@ -402,7 +418,8 @@ body {
   cursor: default;
 }
 
-.waking-notice {
+.waking-notice,
+.heuristic-notice {
   margin: 0;
   max-width: 70ch;
   font-size: var(--text-xs);

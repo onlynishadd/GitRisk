@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import re
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
 
@@ -43,6 +43,8 @@ class JobCreated(BaseModel):
 
     job_id: str
     queue_position: int | None = None
+    mode: str = "model"
+    mode_reason: str | None = None
 
 
 class JobStatus(BaseModel):
@@ -61,6 +63,8 @@ class JobStatus(BaseModel):
     created_at: UTCDatetime
     finished_at: UTCDatetime | None = None
     queue_position: int | None = None
+    mode: str = "model"
+    mode_reason: str | None = None
 
 
 class FunctionRiskOut(BaseModel):
@@ -123,7 +127,18 @@ class RiskResponse(BaseModel):
     model_name: str | None = None
     trained_at: UTCDatetime | None = None
     previous_run_at: UTCDatetime | None = None
+    mode: str = "model"
+    mode_reason: str | None = None
     files: list[FileRiskOut]
+
+
+class PrecheckResponse(BaseModel):
+    """Repository eligibility tier, diagnostic codes, messages, and raw stats."""
+
+    tier: str
+    codes: list[str]
+    messages: list[str]
+    stats: dict[str, Any]
 
 
 class PRRiskRequest(BaseModel):

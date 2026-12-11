@@ -87,6 +87,16 @@ _Schema v5 (`label_config_hash=e91849e8`) — all metrics rounded to 3 decimals.
 - **Cleaner issue-linked labels did not help the model (exploratory, older history):** Restricting targets to commits with explicit issue-closing links left held-out tails underpowered to evaluate, and an exploratory walk-forward run on older history showed the tree model underperforming lines of code ([C6](docs/CLAIMS.md), [C7](docs/CLAIMS.md)).
 - **The PR scorer is partially validated, and High-level PRs are followed by same-file fixes about twice as often as Low-level ones, with heuristic cut-offs:** The commit-level JIT scorer beats commit-level line-count, file-count, and maximum-complexity baselines while tying maximum file size, prior file bug fixes, and recent touched-file churn; its percentile-band levels remain heuristic triage cut-offs ([C9](docs/CLAIMS.md), [C10](docs/CLAIMS.md), [C11](docs/CLAIMS.md)).
 
+## What GitRisk Can Analyze
+
+Public-mode prechecks classify repositories into three tiers before cloning:
+
+| Tier | Thresholds | Output |
+| --- | --- | --- |
+| **Model** | Public Python repo (`>= 30%` Python bytes), `<= 100 MB`, `>= 20` commits, history span `>= 900` days (`LOOKBACK + (MIN_CUTOFFS - 1) * STEP + WINDOW`) with enough labeled cutoffs | Walk-forward `xgboost_small` model trained on repo history + SHAP explanations + function hotspots |
+| **Heuristic** | Public Python repo (`>= 30%` Python bytes), `<= 100 MB`, `>= 20` commits, `30–899` days history (or model fallback when post-mining labels/variation are insufficient) | Unweighted percentile-rank score across `nloc`, `max_ccn`, 90d churn, 180d commits, and prior bug fixes at `HEAD` (model-free, explicitly labeled) |
+| **Unsupported** | Missing/private (`not_found`), `< 30%` Python (`not_python`), `> 100 MB` (`too_large`), or `< 20` commits / `< 30` days (`empty`) | Instant HTTP `422` explanation before cloning |
+
 ## Architecture
 
 ```text
@@ -188,6 +198,8 @@ Two automated sanity checks run alongside evaluation:
 - **In-process background jobs:** FastAPI `BackgroundTasks` runs jobs inside the API process, so queued or active jobs are lost on restart.
 - **`POST /analyze` is unauthenticated and local only:** There is no user auth or rate limiting on repo analysis; bind and expose it locally only.
 - **GitHub Action tested on one repository:** The GitHub Action has been exercised live on a fork of one repository (requests); it has not been tested on other repositories.
+- **Heuristic tier is not empirically validated:** Short-history fallback rankings combine size, complexity, churn, commit-count, and prior-bugfix percentiles without an empirical combination study; no predictive claims are made for the combined score.
+- **Constrained free demo server:** Public demo deployments (such as Render free tier) run on 0.1 CPU and 512 MB RAM and enforce strict timeouts, rate limits, and a 100 MB repository cap.
 
 ## Repo Layout
 

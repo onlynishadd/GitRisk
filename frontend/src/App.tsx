@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   API_MODE,
+  ApiError,
   analyzeRepo,
   cancelJob,
   getRisk,
   getSeedRisk,
   listRepos,
   pingHealth,
+  precheckRepo,
 } from "./api/client";
 import type { ApiMode, JobStatus, RepoSummary, RiskResponse } from "./api/types";
 import { ActionSnippet } from "./components/ActionSnippet";
@@ -19,7 +21,16 @@ import {
   useJobPolling,
 } from "./hooks/useJobPolling";
 import { APP_NAME, EVALUATION_GUIDE_URL, README_URL } from "./lib/constants";
+import { formatClientError } from "./lib/errors";
 import { type ParsedRepoSlug, parseGitHubRepoUrl, parseRepoPathname } from "./lib/paths";
+import {
+  PRECHECK_WAKE_DELAY_MS,
+  type PrecheckDisplay,
+  type PrecheckScheduler,
+  createPrecheckScheduler,
+  formatPrecheckOutcome,
+  isRepoSeeded,
+} from "./lib/precheck";
 import { type WakeController, startWakeMonitor } from "./lib/wake";
 
 type AppPhase = "idle" | "analyzing" | "results" | "not_analyzed" | "error";
@@ -87,11 +98,18 @@ export function App({ apiMode = API_MODE }: AppProps) {
   const [startingLabel, setStartingLabel] = useState<string | null>(null);
   const [riskData, setRiskData] = useState<RiskResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [lastSubmittedUrl, setLastSubmittedUrl] = useState<string | null>(null);
   const [lastSubmittedForce, setLastSubmittedForce] = useState(false);
   const [isCancelling, setIsCancelling] = useState(false);
   const [analyzeWaking, setAnalyzeWaking] = useState(false);
   const [analyzeUnreachable, setAnalyzeUnreachable] = useState(false);
+  const [precheckDisplay, setPrecheckDisplay] = useState<PrecheckDisplay | null>(
+    null,
+  );
+  const [precheckWaking, setPrecheckWaking] = useState(false);
+  const [precheckError, setPrecheckError] = useState<string | null>(null);
+  const [isPrecheckingSubmit, setIsPrecheckingSubmit] = useState(false);
 
   const pendingRiskRef = useRef<RiskResponse | null>(null);
   const revealReadyRef = useRef<boolean>(false);
@@ -99,6 +117,8 @@ export function App({ apiMode = API_MODE }: AppProps) {
   const hasPingedHealthRef = useRef(false);
   const analyzeAbortRef = useRef<AbortController | null>(null);
   const analyzeWakeControllerRef = useRef<WakeController | null>(null);
+  const precheckSchedulerRef = useRef<PrecheckScheduler | null>(null);
+  const submitPrecheckAbortRef = useRef<AbortController | null>(null);
 
   const {
     job,
@@ -113,7 +133,31 @@ export function App({ apiMode = API_MODE }: AppProps) {
     analyzeWakeControllerRef.current = null;
     analyzeAbortRef.current?.abort();
     analyzeAbortRef.current = null;
+    submitPrecheckAbortRef.current?.abort();
+    submitPrecheckAbortRef.current = null;
   }, []);
+
+  useEffect(() => {
+    const scheduler = createPrecheckScheduler(
+      (slug, signal) => precheckRepo(slug, signal, { mode: apiMode }),
+      {
+        onWaking: (waking) => setPrecheckWaking(waking),
+        onResult: (_slug, res) => {
+          setPrecheckError(null);
+          setPrecheckDisplay(formatPrecheckOutcome(res));
+        },
+        onError: (_slug, err) => {
+          setPrecheckDisplay(null);
+          setPrecheckError(formatClientError(err));
+        },
+      },
+    );
+    precheckSchedulerRef.current = scheduler;
+    return () => {
+      scheduler.cancel();
+      precheckSchedulerRef.current = null;
+    };
+  }, [apiMode]);
 
   useEffect(() => {
     return () => {
@@ -156,6 +200,10 @@ export function App({ apiMode = API_MODE }: AppProps) {
       pushHistory = true,
     ): Promise<boolean> => {
       clearAnalyzeTimers();
+      precheckSchedulerRef.current?.cancel();
+      setPrecheckDisplay(null);
+      setPrecheckWaking(false);
+      setPrecheckError(null);
       setActiveJobId(null);
       pendingRiskRef.current = null;
       revealReadyRef.current = false;
@@ -185,6 +233,10 @@ export function App({ apiMode = API_MODE }: AppProps) {
   const loadSavedRepo = useCallback(
     async (repoId: number, pushHistory = true): Promise<void> => {
       clearAnalyzeTimers();
+      precheckSchedulerRef.current?.cancel();
+      setPrecheckDisplay(null);
+      setPrecheckWaking(false);
+      setPrecheckError(null);
       setActiveJobId(null);
       pendingRiskRef.current = null;
       revealReadyRef.current = false;
@@ -205,9 +257,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
           pushRepoHistoryPath(risk.owner, risk.name);
         }
       } catch (err) {
-        setErrorMessage(
-          err instanceof Error ? err.message : "Failed to load repository risks.",
-        );
+        setErrorMessage(formatClientError(err));
         setPhase("error");
       }
     },
@@ -227,6 +277,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
       setAnalyzeWaking(false);
       setAnalyzeUnreachable(false);
       setErrorMessage(null);
+      setErrorCode(null);
       setRiskData(null);
       setUnseededSlug(null);
       pendingRiskRef.current = null;
@@ -276,9 +327,8 @@ export function App({ apiMode = API_MODE }: AppProps) {
           setPhase("error");
           return;
         }
-        setErrorMessage(
-          err instanceof Error ? err.message : "Unable to start analysis.",
-        );
+        setErrorMessage(formatClientError(err));
+        setErrorCode(err instanceof ApiError ? err.code : null);
         setPhase("error");
       }
     },
@@ -321,6 +371,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
         setActiveJobId(null);
         setRiskData(null);
         setErrorMessage(null);
+        setErrorCode(null);
         setSelectedRepoSlug(`${slug.owner}/${slug.name}`);
         setUrlInput(`https://github.com/${slug.owner}/${slug.name}`);
         setResultsSource(null);
@@ -402,9 +453,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
         commitJobResultsIfReady();
       } catch (err) {
         if (cancelled) return;
-        setErrorMessage(
-          err instanceof Error ? err.message : "Failed to load risk results.",
-        );
+        setErrorMessage(formatClientError(err));
         setPhase("error");
       }
     })();
@@ -453,9 +502,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
       await cancelJob(activeJobId, { mode: apiMode });
     } catch (err) {
       setIsCancelling(false);
-      setErrorMessage(
-        err instanceof Error ? err.message : "Unable to cancel analysis.",
-      );
+      setErrorMessage(formatClientError(err));
       setPhase("error");
     }
   };
@@ -469,6 +516,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
     revealReadyRef.current = false;
     setStartingLabel(null);
     setErrorMessage(null);
+    setErrorCode(null);
     setUnseededSlug(null);
     if (clearSavedResults || resultsSource === "job") {
       setRiskData(null);
@@ -491,6 +539,10 @@ export function App({ apiMode = API_MODE }: AppProps) {
 
   const handleUrlChange = (value: string): void => {
     setUrlInput(value);
+    setPrecheckDisplay(null);
+    setPrecheckWaking(false);
+    setPrecheckError(null);
+    precheckSchedulerRef.current?.schedule(value, apiMode, reposRef.current);
     if (
       effectivePhase === "error" ||
       effectivePhase === "not_analyzed" ||
@@ -502,6 +554,10 @@ export function App({ apiMode = API_MODE }: AppProps) {
   };
 
   const handleValidationFail = (): void => {
+    precheckSchedulerRef.current?.cancel();
+    setPrecheckDisplay(null);
+    setPrecheckWaking(false);
+    setPrecheckError(null);
     clearOldErrors(false);
   };
 
@@ -510,7 +566,12 @@ export function App({ apiMode = API_MODE }: AppProps) {
     if (!parsed) {
       return;
     }
-    if (apiMode === "static" || apiMode === "hybrid") {
+    if (
+      apiMode === "static" ||
+      (apiMode === "hybrid" &&
+        isRepoSeeded(parsed.owner, parsed.name, reposRef.current))
+    ) {
+      precheckSchedulerRef.current?.cancel();
       void openRepoBySlug(
         { owner: parsed.owner, name: parsed.name },
         reposRef.current,
@@ -518,7 +579,61 @@ export function App({ apiMode = API_MODE }: AppProps) {
       );
       return;
     }
-    void startAnalysis(canonicalUrl);
+
+    void (async () => {
+      precheckSchedulerRef.current?.cancel();
+      submitPrecheckAbortRef.current?.abort();
+      const controller = new AbortController();
+      submitPrecheckAbortRef.current = controller;
+      setIsPrecheckingSubmit(true);
+      setPrecheckError(null);
+      setPrecheckWaking(false);
+
+      const wakeTimer = setTimeout(() => {
+        if (!controller.signal.aborted) {
+          setPrecheckWaking(true);
+        }
+      }, PRECHECK_WAKE_DELAY_MS);
+
+      try {
+        const res = await precheckRepo(
+          `${parsed.owner}/${parsed.name}`,
+          controller.signal,
+          { mode: apiMode },
+        );
+        clearTimeout(wakeTimer);
+        setPrecheckWaking(false);
+        setIsPrecheckingSubmit(false);
+        if (controller.signal.aborted) {
+          return;
+        }
+        const display = formatPrecheckOutcome(res);
+        setPrecheckDisplay(display);
+        if (res.tier === "unsupported") {
+          return;
+        }
+      } catch (err) {
+        clearTimeout(wakeTimer);
+        setPrecheckWaking(false);
+        setIsPrecheckingSubmit(false);
+        if (err instanceof Error && err.name === "AbortError") {
+          return;
+        }
+        setPrecheckDisplay(null);
+        setPrecheckError(formatClientError(err));
+        return;
+      }
+
+      if (apiMode === "hybrid") {
+        await openRepoBySlug(
+          { owner: parsed.owner, name: parsed.name },
+          reposRef.current,
+          true,
+        );
+        return;
+      }
+      await startAnalysis(canonicalUrl);
+    })();
   };
 
   const handleSelectRepo = (repo: RepoSummary): void => {
@@ -567,11 +682,16 @@ export function App({ apiMode = API_MODE }: AppProps) {
         "Run GitRisk yourself for the latest",
         "Scores rank files within this repository; they are not probabilities.",
       ]
-    : [
-        riskData?.model_name ? `Model ${riskData.model_name}` : null,
-        formattedDate ? `trained ${formattedDate}` : null,
-        "Scores rank files within this repository; they are not probabilities.",
-      ].filter((part): part is string => part !== null);
+    : riskData?.mode === "heuristic"
+      ? [
+          "Heuristic ranking (size, complexity, churn, and bug-fix history)",
+          "Scores rank files within this repository; they are not probabilities.",
+        ]
+      : [
+          riskData?.model_name ? `Model ${riskData.model_name}` : null,
+          formattedDate ? `trained ${formattedDate}` : null,
+          "Scores rank files within this repository; they are not probabilities.",
+        ].filter((part): part is string => part !== null);
 
   return (
     <div className="page-shell">
@@ -592,6 +712,10 @@ export function App({ apiMode = API_MODE }: AppProps) {
               window.history.pushState({}, "", "/");
             }
             clearOldErrors(true);
+            precheckSchedulerRef.current?.cancel();
+            setPrecheckDisplay(null);
+            setPrecheckWaking(false);
+            setPrecheckError(null);
             setUrlInput("");
           }}
         >
@@ -621,9 +745,12 @@ export function App({ apiMode = API_MODE }: AppProps) {
         <RepoForm
           apiMode={apiMode}
           urlInput={urlInput}
-          isRunning={isRunning}
+          isRunning={isRunning || isPrecheckingSubmit}
           repos={repos}
           selectedRepoSlug={selectedRepoSlug}
+          precheckDisplay={precheckDisplay}
+          precheckWaking={precheckWaking}
+          precheckError={precheckError}
           onUrlChange={handleUrlChange}
           onUrlFocus={handleUrlFocus}
           onAnalyze={handleFormAnalyze}
@@ -636,6 +763,7 @@ export function App({ apiMode = API_MODE }: AppProps) {
             key={jobSessionKey}
             job={job}
             error={effectiveError}
+            errorCode={errorCode}
             startingLabel={startingLabel}
             isCancelling={isCancelling}
             isWaking={effectiveWaking}
@@ -651,18 +779,25 @@ export function App({ apiMode = API_MODE }: AppProps) {
           <section className="progress-section is-failed" role="alert">
             <div className="failure-panel">
               <p className="failure-message">{effectiveError}</p>
-              <p className="failure-hint">
-                See setup instructions in the{" "}
-                <a
-                  href={README_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="header-link"
-                >
-                  GitRisk README
-                </a>
-                .
-              </p>
+              {errorCode === "not_found" ||
+              /not found or not public/i.test(effectiveError) ? (
+                <p className="failure-hint">
+                  Check the URL is a public GitHub repository and try again.
+                </p>
+              ) : /run GitRisk locally/i.test(effectiveError) ? (
+                <p className="failure-hint">
+                  See setup instructions in the{" "}
+                  <a
+                    href={README_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="header-link"
+                  >
+                    GitRisk README
+                  </a>
+                  .
+                </p>
+              ) : null}
               {lastSubmittedUrl && (
                 <button type="button" className="retry-btn" onClick={handleRetry}>
                   Try again
@@ -692,6 +827,8 @@ export function App({ apiMode = API_MODE }: AppProps) {
               modelName={riskData.model_name}
               trainedAt={riskData.analysis_date ?? riskData.trained_at}
               previousRunAt={riskData.previous_run_at ?? null}
+              analysisMode={riskData.mode ?? "model"}
+              modeReason={riskData.mode_reason ?? null}
               onAnalyzeAgain={
                 showAnalyzeAgain
                   ? () =>
